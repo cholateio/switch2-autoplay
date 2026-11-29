@@ -85,6 +85,7 @@ _OPS = {
 }
 _PART = {"x", "y", "style"}
 ITEMS_FILE = Path(__file__).with_name("items.yaml")
+CATALOG_FILE = Path(__file__).with_name("catalog.yaml")
 _TOP = {
     "name",
     "size",
@@ -167,10 +168,20 @@ class Report:
     summary: list[str]
 
 
-def block_colours() -> dict[str, str]:
-    """The blocks a blueprint may name, each with the colour it is drawn in."""
+def block_colours() -> dict[str, str | None]:
+    """The blocks a blueprint may name, each with the colour it is drawn in,
+    or None where no colour has been chosen."""
     data = yaml.safe_load(ITEMS_FILE.read_text(encoding="utf-8"))
-    return {str(name): str(colour) for name, colour in data["blocks"].items()}
+    return {
+        str(name): None if colour is None else str(colour)
+        for name, colour in data["blocks"].items()
+    }
+
+
+def recipes() -> dict[str, dict[str, int]]:
+    """What one crafting of an item takes, for every item that is crafted."""
+    data = yaml.safe_load(CATALOG_FILE.read_text(encoding="utf-8"))
+    return data["recipes"]
 
 
 def _positive(value: object) -> bool:
@@ -687,6 +698,11 @@ def _summary(blueprint: Blueprint) -> list[str]:
     for index, counts in enumerate(per_layer):
         detail = ", ".join(f"{item} {count}" for item, count in counts.items())
         lines.append(f"  layer {index}: {sum(counts.values())} ({detail or 'empty'})")
+    known = recipes()
+    for item in total:
+        if item in known:
+            needs = ", ".join(f"{name}×{count}" for name, count in known[item].items())
+            lines.append(f"  one crafting of {item}: {needs}")
     return lines
 
 

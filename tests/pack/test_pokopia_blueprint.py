@@ -13,7 +13,7 @@ PACK = Path(__file__).parents[2] / "game_packs" / "pokopia"
 SAMPLES = PACK / "blueprints"
 bp = load_module(PACK)
 
-GRASS, STONE = "草原的草皮", "石塊"
+GRASS, STONE = "草原的草皮", "石磚"
 
 
 def corner_wall() -> dict:
@@ -595,3 +595,40 @@ def test_an_area_ring_must_be_a_boolean():
         }
     ]
     assert bp.parse(data)[1] == ["piece 0: area ring must be true or false"]
+
+
+def test_the_item_list_and_the_catalog_agree():
+    blocks = bp.block_colours()
+    catalog = yaml.safe_load((PACK / "catalog.yaml").read_text(encoding="utf-8"))
+    assert len(blocks) == 202
+    assert {GRASS, STONE, "木牆", "黏土", "變身百變怪花紋", "藍色削岩"} <= set(blocks)
+    assert blocks[GRASS] == "#7cb342"
+    assert blocks["木牆"] is None
+    assert set(catalog["paintable_blocks"]) <= set(blocks)
+    pieces = [name for names in catalog["pieces"].values() for name in names]
+    assert {"滑輪", "凸凸牆", "帶框玻璃（橫放）", "木樓梯"} <= set(pieces)
+    assert len(pieces) == len(set(pieces))
+    assert not set(pieces) & set(blocks)
+    others = [name for names in catalog["others"].values() for name in names]
+    everything = set(blocks) | set(pieces) | set(others) | set(catalog["materials"])
+    # Every recipe makes a listed item out of listed items.
+    for item, needs in bp.recipes().items():
+        assert item in everything, item
+        assert needs, item
+        assert set(needs) <= everything, item
+        assert all(isinstance(n, int) and n > 0 for n in needs.values()), item
+    assert bp.recipes()["木牆"] == {"木材": 2}
+
+
+def test_the_summary_tells_what_a_crafted_block_takes():
+    summary = bp.check(SAMPLES / "corner-wall.yaml").summary
+    assert summary[-1] == "  one crafting of 石磚: 石頭×2"
+    assert not any(GRASS in line and "crafting" in line for line in summary)
+
+
+def test_a_block_without_a_colour_is_still_drawn(tmp_path):
+    data = corner_wall()
+    data["palette"]["S"] = "木牆"
+    path = write(tmp_path, data)
+    assert bp.check(path).errors == []
+    assert "木牆" in bp.preview(path)
