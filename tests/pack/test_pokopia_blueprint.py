@@ -622,8 +622,27 @@ def test_the_item_list_and_the_catalog_agree():
 
 def test_the_summary_tells_what_a_crafted_block_takes():
     summary = bp.check(SAMPLES / "corner-wall.yaml").summary
-    assert summary[-1] == "  one crafting of 石磚: 石頭×2"
+    assert "  one crafting of 石磚: 石頭×2" in summary
     assert not any(GRASS in line and "crafting" in line for line in summary)
+
+
+def test_the_summary_adds_up_the_craftings_ten_blocks_at_a_time():
+    summary = bp.check(SAMPLES / "corner-wall.yaml").summary
+    assert summary[-3:] == [
+        "  craftings: 石磚×1",
+        "  materials for the craftings: 石頭×2",
+        f"  not crafted: {GRASS}×25",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("blocks", "times"), [(1, 1), (10, 1), (11, 2), (90, 9), (91, 10)]
+)
+def test_a_started_ten_is_a_whole_crafting(blocks, times):
+    made, needs, found = bp.crafting(Counter({STONE: blocks, GRASS: 3}))
+    assert made == {STONE: times}
+    assert needs == {"石頭": 2 * times}
+    assert found == {GRASS: 3}
 
 
 def test_a_block_without_a_colour_is_still_drawn(tmp_path):

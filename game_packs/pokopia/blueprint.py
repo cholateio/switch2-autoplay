@@ -184,6 +184,25 @@ def recipes() -> dict[str, dict[str, int]]:
     return data["recipes"]
 
 
+def crafting(total: Counter) -> tuple[Counter, Counter, Counter]:
+    """For the blocks in `total`: how many craftings each crafted block takes,
+    what those craftings take together, and the blocks that are not crafted."""
+    data = yaml.safe_load(CATALOG_FILE.read_text(encoding="utf-8"))
+    each = data["blocks_per_crafting"]
+    times: Counter = Counter()
+    needs: Counter = Counter()
+    found: Counter = Counter()
+    for item, count in total.items():
+        recipe = data["recipes"].get(item)
+        if recipe is None:
+            found[item] = count
+            continue
+        times[item] = -(-count // each)
+        for name, amount in recipe.items():
+            needs[name] += amount * times[item]
+    return times, needs, found
+
+
 def _positive(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -703,6 +722,16 @@ def _summary(blueprint: Blueprint) -> list[str]:
         if item in known:
             needs = ", ".join(f"{name}×{count}" for name, count in known[item].items())
             lines.append(f"  one crafting of {item}: {needs}")
+    times, needs, found = crafting(total)
+
+    def listed(counts: Counter) -> str:
+        return ", ".join(f"{name}×{count}" for name, count in counts.items())
+
+    if times:
+        lines.append(f"  craftings: {listed(times)}")
+        lines.append(f"  materials for the craftings: {listed(needs)}")
+    if found:
+        lines.append(f"  not crafted: {listed(found)}")
     return lines
 
 

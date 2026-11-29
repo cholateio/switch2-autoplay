@@ -4,7 +4,9 @@
 # 材料單（Pokopia）). Regenerate rather than edit by hand, except the colours.
 # `pieces` are what is placed but does not fill a cell, by the game's own
 # categories; `others` are the remaining categories; `recipes` give the
-# materials of one crafting.
+# materials of one crafting, which yields `blocks_per_crafting` of a block
+# (the owner's word, 2026-11-29; the wiki does not give it).
+blocks_per_crafting: 10
 materials:
 - 甜甜蜜
 - 結實的樹枝
