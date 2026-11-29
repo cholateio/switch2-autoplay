@@ -60,6 +60,8 @@ The installer refuses to run under the default execution policy; `-ExecutionPoli
 | `scripts/flash COM4 build-demo` | Flash the demo build (see Firmware) |
 | `scripts/win python scripts/hello.py COM4` | Check the serial link: prints the firmware's INFO and the PING round-trip time |
 | `uv run ap blueprint check game_packs/pokopia/blueprints/corner-wall.yaml` | Check a blueprint and print its materials; `preview` instead of `check` writes a local HTML page beside it. The format is described at the top of `game_packs/pokopia/blueprint.py`. A file outside a pack needs `--pack DIR` |
+| `uv run ap blueprint from-video fixtures/pokopia/videos/v.mp4 --pack game_packs/pokopia -o fixtures/pokopia/blueprints/v.yaml` | Have a model write a blueprint from a build video: one picture every 2 s (`--every`, `--crop X,Y,W,H`), a build log kept beside the output as `.log.json` (`--log FILE` designs again without watching), then the check and a preview page that also shows 8 stills of the video. Calls the paid API and stops before passing `--max-usd` (default 3; a 6-minute video cost US$1.12 on 2026-11-30). The output must lie outside the pack: videos and what is made from them stay in `fixtures/`. Exit code: 0 passes the check, 1 error, 4 budget |
+| `uv run ap blueprint revise fixtures/pokopia/blueprints/v.yaml "make the roof one layer lower" --pack game_packs/pokopia` | Have the model change a blueprint given as operations, as one sentence asks; rewrites the file (or `-o OTHER`) and checks it. Same spending limit |
 | `scripts/win ap pad --port COM4 press A` | Drive the gamepad by hand: `press`, `hold`, `stick`, `release-all`, `info`; `--port dummy` prints what would be sent |
 | `scripts/win ap soak --port COM4 --seq DPAD_RIGHT,DPAD_LEFT --cycles 100` | Press a sequence many times and check on the capture that every press changed the picture and every cycle returned to its start; failures are saved under `runs/` |
 | `scripts/win ap template --image shot.png --name STATE --states-file fixtures/m2/states.yaml` | Cut a template out of a screenshot (drag a box, or pass `--roi x,y,w,h`) and add the state to a states file; `--kind black` adds a black-screen state |
@@ -147,7 +149,7 @@ A game pack is a directory (`game_packs/<name>/`) with everything the core knows
 
 **Rebuilding the templates.** Capture each context with `scripts/win ap capture`, then for each one run `scripts/win ap template --image <shot> --name <context> --states-file game_packs/<name>/states.yaml` (the template is saved in `templates/` beside the states file) and pick a part of the picture that is fixed in that context (a button-hint bar or a menu frame, not scenery). Check with `ap classify --expect-from-dirname`. A pack whose templates are missing fails to load with a message naming the file.
 
-**The API key.** `ap play` reads `ANTHROPIC_API_KEY` from the environment, else from `.env` in the working directory (gitignored; `.env.example` is the template). The value is never printed or logged.
+**The API key.** `ap play` and the model-written `ap blueprint` actions read `ANTHROPIC_API_KEY` from the environment, else from `.env` in the working directory (gitignored; `.env.example` is the template). The value is never printed or logged.
 
 **Memory** lives in `memory/<pack name>/` (gitignored): `notes.md` (progress notes, at most `notes_limit` characters, replaced whole) and `lessons/<slug>.md` (drafts). The model can write drafts but cannot promote them; `ap lessons promote` refuses a draft that never worked in use unless `--unverified` is given.
 
