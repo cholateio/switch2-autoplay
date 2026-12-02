@@ -268,6 +268,7 @@ def test_the_system_text_gives_the_format_and_the_games_own_names():
     assert "op: roof" in system
     assert "石磚" in system
     assert "Paintable blocks:" in system
+    assert "its own palette symbol" in system
     assert "家具:" in system
 
 

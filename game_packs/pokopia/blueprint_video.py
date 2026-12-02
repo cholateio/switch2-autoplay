@@ -146,7 +146,10 @@ fences, furniture, plants, lamps) goes in "pieces": \
 The game's items (Traditional Chinese names). Palette names MUST be taken from the blocks; piece \
 items from the pieces. Pick the closest in material and look. Roofs are built from full blocks \
 (there are sloped roof pieces too, but the machine places only blocks). Blocks marked paintable \
-can take any colour, so say the colour in "filled_in" when it matters.
+can take any colour, so say the colour in "filled_in" when it matters. Give each part of the \
+building its own palette symbol (walls, roof, floor, and any other part an owner might want in \
+another material), even where two parts use the same block: the owner changes a material by \
+editing the palette, and one symbol shared by two parts cannot be changed for one of them.
 Blocks: {"、".join(bp.block_colours())}
 Paintable blocks: {"、".join(catalog["paintable_blocks"])}
 Pieces:
