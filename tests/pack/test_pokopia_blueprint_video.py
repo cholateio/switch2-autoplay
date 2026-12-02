@@ -186,6 +186,81 @@ def test_what_the_model_found_different_is_said_and_not_kept():
     assert "1 repair round(s)" in data["source"]
 
 
+def test_a_building_the_log_times_is_followed_stage_by_stage():
+    count = 3 * video.SEGMENT
+    seconds = [2.0 * video.SEGMENT * stage for stage in range(3)]
+    log = {
+        "steps": [{"t": round(seconds[0])}, {"t": round(seconds[2])}],
+        "views": [{"t": seconds[1], "kind": "finished"}],
+    }
+    floor = plan(ops=HUT["ops"][:1])
+    script = Script(floor, plan(), OK)
+    said = []
+    data = video.design(log, pictures(count), script.ask, "hut", said.append)
+    assert [role for role, _, _ in script.asked] == ["design"] * 3
+    # The first stage starts from nothing and sees its frames and the goal.
+    assert "Nothing is built yet." in script.texts(0)
+    first = [p.seconds for p in script.asked[0][2] if isinstance(p, Picture)]
+    assert first == [seconds[1], *(2.0 * i for i in range(video.SEGMENT))]
+    assert "Stage 1 of 2" in script.texts(0)
+    assert "Do not build ahead" in script.texts(0)
+    # The stretch without a step is passed over; the next stage starts from
+    # the blueprint so far, drawn.
+    assert "Stage 2 of 2" in script.texts(1)
+    assert json.dumps(floor["ops"]) in script.texts(1)
+    second = [p.seconds for p in script.asked[1][2] if isinstance(p, Picture)]
+    assert second[3:] == [seconds[2] + 2.0 * i for i in range(video.SEGMENT)]
+    assert said[:2] == [
+        "stage 1: 1 operation(s), 0 piece(s)",
+        f"stage 2: {len(HUT['ops'])} operation(s), 0 piece(s)",
+    ]
+    assert "designed" not in said
+    assert data["ops"] == HUT["ops"]
+    # Only the last question, on the whole building, asks for it complete.
+    assert ["complete and buildable" in system for _, system, _ in script.asked] == [
+        False,
+        False,
+        True,
+    ]
+    assert "fill in nothing" in script.asked[0][1]
+
+
+def test_a_stage_is_shown_no_goal_when_no_picture_is_marked_finished():
+    log = {"steps": [{"t": 0}], "views": [{"t": 2.0, "kind": "plan"}]}
+    for views in (log["views"], []):
+        script = Script(plan(), OK)
+        video.design({**log, "views": views}, pictures(13), script.ask, "hut", print)
+        assert "The finished building" not in script.texts(0)
+        shown = [p for p in script.asked[0][2] if isinstance(p, Picture)]
+        assert len(shown) == 13
+
+
+def test_following_keeps_what_it_has_when_a_stage_fails_or_adds_nothing():
+    count = 4 * video.SEGMENT
+    log = {"steps": [{"t": 2 * video.SEGMENT * stage} for stage in range(4)]}
+    script = Script(
+        plan(), UnreadableReply("cut off"), OK, OverBudget("US$5 spent"), OK
+    )
+    said = []
+    data = video.design(log, pictures(count), script.ask, "hut", said.append)
+    assert said[1:4] == [
+        "stage 2: skipped, cut off",
+        "stage 3: nothing added",
+        "stopped following: US$5 spent",
+    ]
+    assert data["ops"] == HUT["ops"]
+    assert script.answers == []
+
+
+def test_a_following_that_gives_nothing_falls_back_to_designing_in_one_go():
+    log = {"steps": [{"t": 0}]}
+    script = Script(OK, plan(), OK)
+    said = []
+    data = video.design(log, pictures(2), script.ask, "hut", said.append)
+    assert said[:2] == ["stage 1: nothing added", "designed"]
+    assert data["ops"] == HUT["ops"]
+
+
 def test_the_system_text_gives_the_format_and_the_games_own_names():
     script = Script(plan(), OK)
     video.design({}, pictures(1), script.ask, "hut", script.said.append)

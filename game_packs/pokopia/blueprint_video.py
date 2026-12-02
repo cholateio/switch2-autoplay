@@ -35,6 +35,8 @@ REPAIRS = 3
 # how many of the finished building are held against each drawing.
 VIEWS = {"finished": 16, "plan": 12}
 COMPARE = 8
+# How many of the finished building a stage of following is shown.
+GOAL = 4
 # Without marked pictures the designer gets every this many.
 DESIGN_EVERY = 6
 
@@ -57,7 +59,17 @@ Reply with one JSON object only:
 pick each distinct angle once. "plan" is a frame during building, seen from above or nearly so, in \
 which the cells of the footprint, a wall run or a floor can be counted; pick the clearest of each \
 stage. Leave out blurred frames, transitions and close-ups of one item. Do not describe where the \
-camera or the builder is; that is of no use later."""
+camera or the builder is; that is of no use later. Frames in which nothing is placed (title, \
+showcase of the finished building) give "steps": []."""
+
+FOLLOW = """You are following the build as it happens, a stretch of the video at a time. Bring \
+the blueprint to the state of the building at the end of these frames. Add what was placed where \
+it was placed: count the blocks along each run as they go down, and keep the coordinates of what \
+is already there (x and y may go below 0 if the building grows that way). Do not build ahead: \
+nothing goes in that these frames or earlier ones have not shown placed, not to finish a wall and \
+not to close a roof, and for now the blueprint may be unfinished. If the frames show that \
+something placed earlier stands elsewhere or is shaped otherwise than the blueprint has it, \
+correct it. Reply with the full JSON object, or with {"ok": true} if these frames add nothing."""
 
 REPAIR = """Here is your blueprint expanded by the program, layer by layer (bottom first; each row \
 is one string, row 0 is the back, '.' is empty), with the program's errors and warnings, and a \
@@ -75,7 +87,17 @@ what you found and changed; or with {"ok": true} if someone who knows the video 
 drawing for its building."""
 
 
-def _system() -> str:
+_WHOLE = """Only where no picture shows a part (a wall never in frame, an exact count that cannot \
+be read) do you fill it in, in the style of the rest, and say so in "filled_in". The result must \
+be complete and buildable."""
+_STAGED = """You follow the build a stretch of the video at a time, so the blueprint stays \
+unfinished until the video finishes it: put in only what the frames so far have shown placed, and \
+fill in nothing they have not."""
+
+
+def _system(staged: bool = False) -> str:
+    """The designer's standing instructions; `staged` for following a build
+    in progress, where nothing unseen may be filled in."""
     catalog = yaml.safe_load(bp.CATALOG_FILE.read_text(encoding="utf-8"))
     form = bp.__doc__[bp.__doc__.index("Instead of `size`") :]
     pieces = "\n".join(
@@ -100,9 +122,16 @@ trusted; everything else in it yields to what you see.
 
 Do not make the building more regular than it is: do not wall up a side that is open, do not turn \
 posts into walls, do not replace an irregular roof by a simple one, do not add walls or windows for \
-symmetry. Only where no picture shows a part (a wall never in frame, an exact count that cannot be \
-read) do you fill it in, in the style of the rest, and say so in "filled_in". The result must be \
-complete and buildable.
+symmetry. {_STAGED if staged else _WHOLE}
+
+How building looks in this game. One block fills one cell, and the character is about one cell \
+wide and one to two cells tall: use it as the scale. Blocks are set down one at a time, or a 3x3 \
+square at a time when the HUD shows "Number to Place 9"; a translucent outline shows where the next \
+one goes. Walls are one block thick unless a picture shows them thicker. A thick slab resting on \
+posts or on the ends of walls, with air under it, is a lintel: the side under it is open, not a \
+wall with windows. Sloped roof tiles, ridge caps, beams, brackets, posts, rails, furniture and \
+plants are pieces, not blocks: they never move a block, and a roof of sloped tiles is drawn as \
+full blocks stepping up one layer per cell.
 
 You write construction operations; a program expands them into cells. Format:
 
@@ -411,23 +440,77 @@ def _settle(plan: dict, ask, say, wish: str = "", video=()) -> tuple[dict, int]:
     return plan, rounds
 
 
+def _stages(log: dict, pictures) -> list[list[Picture]]:
+    """The stretches of the video, as `watch` cut them, in which the log has
+    something being built."""
+    times = {step.get("t") for step in log.get("steps") or [] if isinstance(step, dict)}
+    chunks = [pictures[at : at + SEGMENT] for at in range(0, len(pictures), SEGMENT)]
+    return [chunk for chunk in chunks if round(chunk[0].seconds) in times]
+
+
+def _follow(stages: list, goal: list, ask, say) -> dict | None:
+    """The blueprint grown stage by stage as the video builds it, each time
+    from the blueprint so far, drawn, and the stage's pictures; `goal` are
+    question parts showing where it is heading. None if no stage gave one."""
+    system = _system(staged=True)
+    plan = None
+    for number, chunk in enumerate(stages, 1):
+        if plan is None:
+            parts = ["Nothing is built yet."]
+        else:
+            view, _, drawing = _findings(_as_blueprint(plan, "draft", ""))
+            parts = [
+                f"The blueprint so far:\n{json.dumps(plan, ensure_ascii=False)}\n\n{view}",
+                *drawing,
+            ]
+        if goal:
+            parts += ["The finished building, to know where this is heading:", *goal]
+        parts.append(f"Stage {number} of {len(stages)}, the next frames:")
+        for picture in chunk:
+            parts += [_stamp(picture.seconds), picture]
+        parts.append(FOLLOW)
+        try:
+            got = ask("design", system, parts)
+        except UnreadableReply as exc:
+            say(f"stage {number}: skipped, {exc}")
+            continue
+        except OverBudget as exc:
+            say(f"stopped following: {exc}")
+            break
+        if got.get("ok"):
+            say(f"stage {number}: nothing added")
+            continue
+        plan = got
+        say(
+            f"stage {number}: {len(plan.get('ops') or [])} operation(s), "
+            f"{len(plan.get('pieces') or [])} piece(s)"
+        )
+    return plan
+
+
 def design(log: dict, pictures, ask, name: str, say) -> dict:
     """A blueprint, as the mapping blueprint.py reads, from the pictures of a
-    video and its build log."""
+    video and its build log. Where the log tells when something was built,
+    the building is followed stage by stage; otherwise, or if that gives
+    nothing, it is designed in one go from the pictures the log marks."""
     chosen = _chosen(log, pictures)
-    parts = [
-        "Build log:\n"
-        + json.dumps(
-            {"facts": log.get("facts", []), "steps": log.get("steps", [])},
-            ensure_ascii=False,
-        ),
-        "The video:",
-        *_shown(chosen),
-        "Design the building.",
-    ]
-    plan = ask("design", _system(), parts)
-    say("designed")
     finished = [pair for pair in chosen if pair[0] != "plan"]
+    # Unmarked pictures may show any state of the build: no goal for a stage.
+    goal = [pair for pair in chosen if pair[0] == "finished"]
+    plan = _follow(_stages(log, pictures), _shown(_spread(goal, GOAL)), ask, say)
+    if plan is None:
+        parts = [
+            "Build log:\n"
+            + json.dumps(
+                {"facts": log.get("facts", []), "steps": log.get("steps", [])},
+                ensure_ascii=False,
+            ),
+            "The video:",
+            *_shown(chosen),
+            "Design the building.",
+        ]
+        plan = ask("design", _system(), parts)
+        say("designed")
     plan, rounds = _settle(plan, ask, say, video=_shown(_spread(finished, COMPARE)))
     features = [str(line) for line in plan.get("features") or []]
     source = (
