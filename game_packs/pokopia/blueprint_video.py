@@ -48,10 +48,12 @@ Report only what these frames show. Showcase shots with nothing being built give
 
 REPAIR = """Here is your blueprint expanded by the program, layer by layer (bottom first; each row \
 is one string, row 0 is the back, '.' is empty), with the program's errors and warnings. Blocks \
-"with nothing beneath" are normal for roof overhangs and wrong for walls. Check that the result is \
-the building you meant: closed walls and roof, openings where the doors and windows are, pieces \
-inside the grid. Reply with the full corrected JSON object, or with {"ok": true} if nothing needs \
-to change."""
+"with nothing beneath" are normal for roof overhangs and wrong for walls. Go through your \
+"features" one by one and find each in the layers: a side you called open has empty cells there on \
+every layer under the roof, posts are single cells and not runs of wall, the roof has the outline \
+you described, what lies inside is where you said. Then check that it can be built: nothing hangs that should stand, pieces are inside the \
+grid. Do not tidy the building into something more regular than the video shows. Reply with the \
+full corrected JSON object, or with {"ok": true} if nothing needs to change."""
 
 
 def _system() -> str:
@@ -64,13 +66,19 @@ def _system() -> str:
 a build video, given as its build log and frames in time order, or a blueprint you wrote before \
 together with what its owner wants changed.
 
-The video is a reference, not a specification. Take from it what it states or shows clearly: the \
-footprint, the height, the materials, the overall shape and style, and how each component is \
-started. Wherever it is ambiguous, hidden or unclear, do not guess at what the author did: build \
-it the way such a building is conventionally built and in the style of the rest. A wall keeps its \
-height along its run, a roof goes all the way round and closes at the top, a floor fills its room, \
-a fence encloses its field, windows are spaced evenly. The result must be a complete, sensible \
-building that someone could build, not a transcript of the video.
+The video is a reference, not a specification, but what makes this building itself must survive. \
+Before anything else, name its features: which sides are open and which are walled, where posts \
+or pillars stand instead of walls, what lies inside (a pool, a sunken or raised floor, steps), the \
+outline of the roof (its slopes, valleys and ridges, and where it stops), and whatever else someone \
+would mention when describing it. Design to those features, and take the footprint, the height and \
+the materials from the video as well.
+
+Convention fills in only what the video hides or leaves unreadable (an exact count, a wall never \
+shown, how a run continues out of frame), in the style of the rest. It never overrides what the \
+video shows: do not wall up a side that is open, do not turn posts into walls, do not replace an \
+irregular roof by a simple one, do not add walls or windows for the sake of symmetry. A closed box \
+under a pyramid is rarely the right reading of a building someone made a tutorial about. The \
+result must still be complete and buildable, not a transcript of the video.
 
 You write construction operations; a program expands them into cells. Format:
 
@@ -93,6 +101,7 @@ Pieces:
 
 Reply with one JSON object only:
 {{"reading": str,              // 3-5 sentences: the building, and where the size came from
+ "features": [str],           // 4-8 traits that make it this building, each checkable in the layers
  "palette": {{symbol: name}},   // one character per block
  "ops": [...],
  "pieces": [...],
@@ -211,10 +220,13 @@ def design(log: dict, pictures, ask, name: str, say) -> dict:
     plan = ask("design", _system(), parts)
     say("designed")
     plan, rounds = _settle(plan, ask, say)
+    features = [str(line) for line in plan.get("features") or []]
     source = (
         f"Designed by a model from a build video ({rounds} repair round(s)); the "
         "video is a reference, not copied cell by cell. " + str(plan.get("reading", ""))
     )
+    if features:
+        source += " Features: " + "; ".join(features)
     return _as_blueprint(plan, name, source)
 
 
