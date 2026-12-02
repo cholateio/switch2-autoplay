@@ -158,7 +158,7 @@ Pieces:
 Reply with one JSON object only:
 {{"reading": str,              // 3-5 sentences: the building, and which pictures gave the size
  "features": [str],           // 4-8 traits that make it this building, each checkable in the layers
- "palette": {{symbol: name}},   // one character per block
+ "palette": {{symbol: name}},   // one character per part 
  "ops": [...],
  "pieces": [...],
  "filled_in": [str]}}          // what no picture showed and you had to make up"""
