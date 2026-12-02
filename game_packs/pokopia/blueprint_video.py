@@ -1,21 +1,24 @@
 """A Pokopia blueprint from a build video. `ap blueprint from-video` calls
 `watch` and `design`, `ap blueprint revise` calls `revise`.
 
-The video is a reference, not a specification: what it leaves unclear is
-filled in by building convention, and the result is held to the checks of
-blueprint.py, never compared with the video cell by cell. Each function gets
-`ask(role, system, parts)`, which puts one question to a model and returns
-the JSON object it answers with; `role` is "watch" (many cheap looks) or
-"design" (few hard ones), and `parts` are texts and pictures."""
+The pictures of the video are the source: the design is drawn and held
+against them until it looks like the building they show. What the video says
+in words counts only where it states a number or names an item. Each function
+gets `ask(role, system, parts)`, which puts one question to a model and
+returns the JSON object it answers with; `role` is "watch" (many cheap looks)
+or "design" (few hard ones), and `parts` are texts and pictures."""
 
 import importlib.util
 import json
 import sys
 from pathlib import Path
 
+import cv2
+import numpy as np
 import yaml
 
 from autoplay.core.agent.ask import OverBudget, UnreadableReply
+from autoplay.core.capture.sampling import Picture
 
 _spec = importlib.util.spec_from_file_location(
     "pokopia_blueprint", Path(__file__).with_name("blueprint.py")
@@ -25,35 +28,51 @@ bp = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = bp
 _spec.loader.exec_module(bp)
 
-# Pictures per look at the video, and every how many pictures the designer sees.
+# Pictures per look at the video.
 SEGMENT = 15
-DESIGN_EVERY = 6
 REPAIRS = 3
+# Of the pictures a look marked, how many of each kind the designer gets, and
+# how many of the finished building are held against each drawing.
+VIEWS = {"finished": 16, "plan": 12}
+COMPARE = 8
+# Without marked pictures the designer gets every this many.
+DESIGN_EVERY = 6
 
-WATCH = """You are watching a narrated build tutorial for a block-based sandbox game \
-(Pokopia), a few seconds at a time. Frames are in time order; burned-in subtitles or on-screen \
-text (any language), if present, carry the narration; the HUD may name the item in hand. You get \
-the build log so far and the next frames.
+WATCH = """You are watching a build tutorial for a block-based sandbox game (Pokopia), a few \
+seconds at a time. The frames are numbered and in time order. You get the build log so far and the \
+next frames. A designer will rebuild the building from the frames you pick, so picking them well \
+matters more than describing them.
 
 Reply with one JSON object only:
-{"subtitles": [str],            // every distinct subtitle line you can read, verbatim
+{"views": [{"frame": int,       // number of a frame worth giving to the designer
+            "kind": "finished|plan"}],
  "steps": [{"what": str,        // what was added or changed in these frames
             "item": str,        // item/block name: from subtitles or HUD if readable, else a description
             "kind": "block|panel|stairs|furniture|plant|decoration|terrain|other",
-            "where": str,       // position relative to the footprint, floor and earlier steps
-            "count": str,       // number of cells or pieces, or "unknown"
-            "evidence": "subtitle|seen placed|seen finished|inferred"}],
- "facts": [str]}                // sizes, floor counts, materials stated or clearly visible
-Report only what these frames show. Showcase shots with nothing being built give "steps": []."""
+            "count": str}],     // number of cells or pieces if it can be counted, else "unknown"
+ "facts": [str],                // ONLY what subtitles, on-screen text or the HUD state outright:
+                                // a number, a size, an item's name. Quote it. Usually empty.
+ "subtitles": [str]}            // every distinct subtitle line you can read, verbatim
+"finished" is a frame that shows the completed building, or most of it, from outside or inside; \
+pick each distinct angle once. "plan" is a frame during building, seen from above or nearly so, in \
+which the cells of the footprint, a wall run or a floor can be counted; pick the clearest of each \
+stage. Leave out blurred frames, transitions and close-ups of one item. Do not describe where the \
+camera or the builder is; that is of no use later."""
 
 REPAIR = """Here is your blueprint expanded by the program, layer by layer (bottom first; each row \
-is one string, row 0 is the back, '.' is empty), with the program's errors and warnings. Blocks \
-"with nothing beneath" are normal for roof overhangs and wrong for walls. Go through your \
-"features" one by one and find each in the layers: a side you called open has empty cells there on \
-every layer under the roof, posts are single cells and not runs of wall, the roof has the outline \
-you described, what lies inside is where you said. Then check that it can be built: nothing hangs that should stand, pieces are inside the \
-grid. Do not tidy the building into something more regular than the video shows. Reply with the \
-full corrected JSON object, or with {"ok": true} if nothing needs to change."""
+is one string, row 0 is the back, '.' is empty), with the program's errors and warnings, and a \
+drawing of it seen from its four corners and level from its four sides (there, what stands \
+further in is darker, and white is open air). The colours only tell the blocks apart. Blocks "with \
+nothing beneath" are normal for roof overhangs and wrong for walls.
+
+Hold the drawing against the pictures of the video, if any follow, and against your "features". \
+Look for what a viewer would notice first: the silhouette, which sides are open and which are \
+walled, posts where the video has posts, the outline of the roof and how tall it is next to the \
+walls, the proportions of width, depth and height, what lies inside and where, which material is \
+where. Then check that it can be built: nothing hangs that should stand, pieces are inside the \
+grid. Reply with the full corrected JSON object, with one more key "differences": [str] naming \
+what you found and changed; or with {"ok": true} if someone who knows the video would take the \
+drawing for its building."""
 
 
 def _system() -> str:
@@ -62,23 +81,28 @@ def _system() -> str:
     pieces = "\n".join(
         f"{kind}: " + "、".join(names) for kind, names in catalog["pieces"].items()
     )
-    return f"""You design a building for a block-based sandbox game (Pokopia). Your reference is \
-a build video, given as its build log and frames in time order, or a blueprint you wrote before \
-together with what its owner wants changed.
+    return f"""You rebuild a building from a build video of a block-based sandbox game (Pokopia), \
+as a blueprint a machine can build block by block. You get pictures of the video in time order, or \
+a blueprint you wrote before together with what its owner wants changed.
 
-The video is a reference, not a specification, but what makes this building itself must survive. \
-Before anything else, name its features: which sides are open and which are walled, where posts \
-or pillars stand instead of walls, what lies inside (a pool, a sunken or raised floor, steps), the \
-outline of the roof (its slopes, valleys and ridges, and where it stops), and whatever else someone \
-would mention when describing it. Design to those features, and take the footprint, the height and \
-the materials from the video as well.
+The pictures are your source, and the goal is the building they show, as close as whole blocks \
+allow. Pictures marked "finished" show the result: take from them the silhouette, which sides are \
+open and which are walled, where posts or pillars stand instead of walls, the outline of the roof \
+(its slopes, valleys and ridges, and where it stops), what lies inside, and which material is \
+where. Pictures marked "plan" are taken from above during building: count the cells in them, block \
+by block along each run, to get the footprint and where each wall, floor and pit lies. The \
+character is about one block wide and helps as a scale. Before anything else, name the features \
+that make this building itself, and design to them.
 
-Convention fills in only what the video hides or leaves unreadable (an exact count, a wall never \
-shown, how a run continues out of frame), in the style of the rest. It never overrides what the \
-video shows: do not wall up a side that is open, do not turn posts into walls, do not replace an \
-irregular roof by a simple one, do not add walls or windows for the sake of symmetry. A closed box \
-under a pyramid is rarely the right reading of a building someone made a tutorial about. The \
-result must still be complete and buildable, not a transcript of the video.
+The build log that comes with the pictures is a rough index, written by someone who saw only a \
+few seconds at a time. Its "facts" quote numbers and item names the video states and can be \
+trusted; everything else in it yields to what you see.
+
+Do not make the building more regular than it is: do not wall up a side that is open, do not turn \
+posts into walls, do not replace an irregular roof by a simple one, do not add walls or windows for \
+symmetry. Only where no picture shows a part (a wall never in frame, an exact count that cannot be \
+read) do you fill it in, in the style of the rest, and say so in "filled_in". The result must be \
+complete and buildable.
 
 You write construction operations; a program expands them into cells. Format:
 
@@ -100,12 +124,12 @@ Pieces:
 {pieces}
 
 Reply with one JSON object only:
-{{"reading": str,              // 3-5 sentences: the building, and where the size came from
+{{"reading": str,              // 3-5 sentences: the building, and which pictures gave the size
  "features": [str],           // 4-8 traits that make it this building, each checkable in the layers
  "palette": {{symbol: name}},   // one character per block
  "ops": [...],
  "pieces": [...],
- "filled_in": [str]}}          // what you decided by convention rather than saw"""
+ "filled_in": [str]}}          // what no picture showed and you had to make up"""
 
 
 def _stamp(seconds: float) -> str:
@@ -113,10 +137,11 @@ def _stamp(seconds: float) -> str:
 
 
 def watch(pictures, ask, say) -> dict:
-    """The build log of a video: what was built step by step, the facts
-    stated and the subtitles read. A look whose answer cannot be read is left
-    out and said so."""
-    log = {"facts": [], "steps": [], "subtitles": []}
+    """The build log of a video: the pictures worth designing from (`views`,
+    by their seconds), what was built step by step, the facts stated outright
+    and the subtitles read. A look whose answer cannot be read is left out
+    and said so."""
+    log = {"views": [], "facts": [], "steps": [], "subtitles": []}
     for start in range(0, len(pictures), SEGMENT):
         chunk = pictures[start : start + SEGMENT]
         so_far = {"facts": log["facts"], "steps": log["steps"]}
@@ -125,8 +150,8 @@ def watch(pictures, ask, say) -> dict:
             + json.dumps(so_far, ensure_ascii=False)
             + "\n\nNext frames:"
         ]
-        for picture in chunk:
-            parts += [_stamp(picture.seconds), picture]
+        for number, picture in enumerate(chunk, 1):
+            parts += [f"frame {number} ({_stamp(picture.seconds)})", picture]
         at = round(chunk[0].seconds)
         try:
             got = ask("watch", WATCH, parts)
@@ -141,8 +166,183 @@ def watch(pictures, ask, say) -> dict:
         log["subtitles"] += [
             {"t": at, "line": line} for line in got.get("subtitles") or []
         ]
-        say(f"t={at}s: {len(steps)} step(s)")
+        views = [
+            {"t": chunk[view["frame"] - 1].seconds, "kind": view["kind"]}
+            for view in got.get("views") or []
+            if isinstance(view, dict)
+            and view.get("kind") in VIEWS
+            and type(view.get("frame")) is int
+            and 1 <= view["frame"] <= len(chunk)
+        ]
+        log["views"] += views
+        say(f"t={at}s: {len(steps)} step(s), {len(views)} view(s)")
     return log
+
+
+def _spread(items: list, count: int) -> list:
+    if len(items) <= count:
+        return list(items)
+    step = (len(items) - 1) / (count - 1)
+    return [items[round(index * step)] for index in range(count)]
+
+
+def _chosen(log: dict, pictures) -> list[tuple[str, Picture]]:
+    """The pictures the log marks, at most VIEWS[kind] of each kind, in time
+    order with their kind; a log that marks none gives every DESIGN_EVERY-th."""
+    by_time = {round(picture.seconds, 3): picture for picture in pictures}
+    chosen = []
+    for kind, most in VIEWS.items():
+        marked = sorted(
+            {
+                round(view["t"], 3)
+                for view in log.get("views") or []
+                if view.get("kind") == kind and round(view["t"], 3) in by_time
+            }
+        )
+        chosen += [(kind, by_time[t]) for t in _spread(marked, most)]
+    if not chosen:
+        return [("", picture) for picture in pictures[::DESIGN_EVERY]]
+    return sorted(chosen, key=lambda pair: pair[1].seconds)
+
+
+def _shown(chosen: list[tuple[str, Picture]]) -> list:
+    parts = []
+    for kind, picture in chosen:
+        parts += [f"{_stamp(picture.seconds)} {kind}".strip(), picture]
+    return parts
+
+
+_CORNERS = ("front-right", "back-right", "back-left", "front-left")
+_SIDES = ("front", "right", "back", "left")
+
+
+def _corner(cubes: list, width: int, depth: int, half: int, levels: int):
+    # Same projection as the preview page: the eye is beyond the largest u and
+    # v, so of each cube the top, the +v and the +u faces can show.
+    rise = half
+    taken = {(u, v, z) for u, v, z, _ in cubes}
+    left, top = depth * half + 8, levels * rise + 28
+    tile = np.full(
+        (
+            (width + depth) * half // 2 + levels * rise + 40,
+            (width + depth) * half + 16,
+            3,
+        ),
+        250,
+        np.uint8,
+    )
+    for u, v, z, colour in sorted(cubes, key=lambda c: (c[0] + c[1] + c[2], c[2])):
+        x = left + (u - v) * half
+        y = top + (u + v) * half // 2 - z * rise
+        h = half // 2
+        faces = (
+            (
+                (u, v, z + 1),
+                1.12,
+                [
+                    (x, y - rise),
+                    (x + half, y - rise + h),
+                    (x, y - rise + half),
+                    (x - half, y - rise + h),
+                ],
+            ),
+            (
+                (u, v + 1, z),
+                0.85,
+                [
+                    (x - half, y - rise + h),
+                    (x, y - rise + half),
+                    (x, y + half),
+                    (x - half, y + h),
+                ],
+            ),
+            (
+                (u + 1, v, z),
+                0.68,
+                [
+                    (x, y - rise + half),
+                    (x + half, y - rise + h),
+                    (x + half, y + h),
+                    (x, y + half),
+                ],
+            ),
+        )
+        for beyond, light, points in faces:
+            if beyond in taken:
+                continue
+            shape = np.array(points, np.int32)
+            shade = tuple(min(255, int(part * light)) for part in colour)
+            cv2.fillPoly(tile, [shape], shade)
+            cv2.polylines(tile, [shape], True, (60, 60, 60), 1, cv2.LINE_AA)
+    return tile
+
+
+def _side(cubes: list, width: int, depth: int, cell: int, levels: int):
+    # Looking level at the side of the largest v: of each column and layer the
+    # nearest cube shows, the darker the further in it stands.
+    tile = np.full((levels * cell + 40, width * cell + 16, 3), 250, np.uint8)
+    nearest = {}
+    for u, v, z, colour in cubes:
+        if (u, z) not in nearest or v > nearest[u, z][0]:
+            nearest[u, z] = (v, colour)
+    for (u, z), (v, colour) in nearest.items():
+        light = 1.0 - 0.6 * (depth - 1 - v) / max(1, depth - 1)
+        x, y = 8 + u * cell, 28 + (levels - 1 - z) * cell
+        shade = tuple(int(part * light) for part in colour)
+        cv2.rectangle(tile, (x, y), (x + cell, y + cell), shade, -1)
+        cv2.rectangle(tile, (x, y), (x + cell, y + cell), (60, 60, 60), 1)
+    return tile
+
+
+def _sheet(tiles: list, names: tuple) -> Picture:
+    high = max(tile.shape[0] for tile in tiles)
+    wide = max(tile.shape[1] for tile in tiles)
+    sheet = np.full((2 * high, 2 * wide, 3), 250, np.uint8)
+    for index, (tile, name) in enumerate(zip(tiles, names, strict=True)):
+        cv2.putText(
+            tile,
+            f"seen from the {name}",
+            (8, 18),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (0, 0, 0),
+            1,
+            cv2.LINE_AA,
+        )
+        y, x = (index // 2) * high, (index % 2) * wide
+        sheet[y : y + tile.shape[0], x : x + tile.shape[1]] = tile
+    ok, data = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not ok:
+        raise ValueError("cannot encode a drawing")
+    return Picture(seconds=0.0, jpeg=data.tobytes())
+
+
+def _drawing(blueprint) -> list[Picture]:
+    """The blocks of a blueprint in two pictures, from its four corners and
+    level from its four sides; none if it has no block."""
+    colours = {
+        symbol: tuple(int(colour[i : i + 2], 16) for i in (5, 3, 1))
+        for symbol, colour in bp._colours(blueprint).items()
+    }
+    cubes = [
+        (col, row, level, colours[symbol])
+        for level, layer in enumerate(blueprint.layers)
+        for row, line in enumerate(layer.rows)
+        for col, symbol in enumerate(line)
+        if symbol != bp.EMPTY
+    ]
+    if not cubes:
+        return []
+    width, depth, levels = blueprint.width, blueprint.depth, len(blueprint.layers)
+    half = max(6, min(24, 560 // (width + depth)))
+    corners, sides = [], []
+    for _ in _CORNERS:
+        corners.append(_corner(cubes, width, depth, half, levels))
+        sides.append(_side(cubes, width, depth, 2 * half, levels))
+        # A quarter turn: what was the right comes to stand where the front was.
+        cubes = [(depth - 1 - v, u, z, colour) for u, v, z, colour in cubes]
+        width, depth = depth, width
+    return [_sheet(corners, _CORNERS), _sheet(sides, _SIDES)]
 
 
 def _as_blueprint(plan: dict, name: str, source: str) -> dict:
@@ -157,7 +357,7 @@ def _as_blueprint(plan: dict, name: str, source: str) -> dict:
     }
 
 
-def _findings(data: dict) -> tuple[str, list[str]]:
+def _findings(data: dict) -> tuple[str, list[str], list[Picture]]:
     blueprint, errors = bp.parse(data)
     x, y, z = blueprint.origin
     lines = [f"origin: grid [row 0, col 0], layer 0 is x={x}, y={y}, z={z}"]
@@ -171,17 +371,18 @@ def _findings(data: dict) -> tuple[str, list[str]]:
     strange = sorted({p.item for p in blueprint.pieces if p.item not in known})
     if strange:
         lines.append("warning: not among the game's pieces: " + ", ".join(strange))
-    return "\n".join(lines), errors
+    return "\n".join(lines), errors, _drawing(blueprint)
 
 
-def _settle(plan: dict, ask, say, wish: str = "") -> tuple[dict, int]:
-    """Show the model its plan as the program expands it until it has nothing
-    to change, REPAIRS times at most; `wish` is asked for in the first round.
-    Returns the plan and how often it was rewritten."""
+def _settle(plan: dict, ask, say, wish: str = "", video=()) -> tuple[dict, int]:
+    """Show the model its plan as the program expands and draws it, beside
+    the pictures `video` (question parts), until it has nothing to change,
+    REPAIRS times at most; `wish` is asked for in the first round. Returns
+    the plan and how often it was rewritten."""
     system = _system()
     rounds = 0
     for _ in range(REPAIRS):
-        view, errors = _findings(_as_blueprint(plan, "draft", ""))
+        view, errors, drawing = _findings(_as_blueprint(plan, "draft", ""))
         text = f"Your blueprint:\n{json.dumps(plan, ensure_ascii=False)}\n\n{view}\n\n"
         if wish:
             text += (
@@ -190,8 +391,13 @@ def _settle(plan: dict, ask, say, wish: str = "") -> tuple[dict, int]:
             )
         else:
             text += REPAIR
+        parts = [text]
+        if drawing:
+            parts += ["Your blueprint, drawn:", *drawing]
+        if video:
+            parts += ["The video:", *video]
         try:
-            fixed = ask("design", system, [text])
+            fixed = ask("design", system, parts)
         except (OverBudget, UnreadableReply) as exc:
             say(f"stopped revising: {exc}")
             break
@@ -199,31 +405,34 @@ def _settle(plan: dict, ask, say, wish: str = "") -> tuple[dict, int]:
             if errors:
                 say(f"left with {len(errors)} error(s) the model did not mend")
             break
+        found = fixed.pop("differences", None) or []
         plan, rounds, wish = fixed, rounds + 1, ""
-        say(f"rewritten ({rounds})")
+        say(f"rewritten ({rounds})" + "".join(f"\n  - {line}" for line in found))
     return plan, rounds
 
 
 def design(log: dict, pictures, ask, name: str, say) -> dict:
-    """A blueprint, as the mapping blueprint.py reads, from the build log of
-    a video and its pictures."""
+    """A blueprint, as the mapping blueprint.py reads, from the pictures of a
+    video and its build log."""
+    chosen = _chosen(log, pictures)
     parts = [
         "Build log:\n"
         + json.dumps(
             {"facts": log.get("facts", []), "steps": log.get("steps", [])},
             ensure_ascii=False,
-        )
+        ),
+        "The video:",
+        *_shown(chosen),
+        "Design the building.",
     ]
-    for picture in pictures[::DESIGN_EVERY]:
-        parts += [_stamp(picture.seconds), picture]
-    parts.append("Design the building.")
     plan = ask("design", _system(), parts)
     say("designed")
-    plan, rounds = _settle(plan, ask, say)
+    finished = [pair for pair in chosen if pair[0] != "plan"]
+    plan, rounds = _settle(plan, ask, say, video=_shown(_spread(finished, COMPARE)))
     features = [str(line) for line in plan.get("features") or []]
     source = (
-        f"Designed by a model from a build video ({rounds} repair round(s)); the "
-        "video is a reference, not copied cell by cell. " + str(plan.get("reading", ""))
+        f"Designed by a model from the pictures of a build video ({rounds} repair "
+        "round(s)). " + str(plan.get("reading", ""))
     )
     if features:
         source += " Features: " + "; ".join(features)

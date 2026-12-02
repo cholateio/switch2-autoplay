@@ -95,15 +95,95 @@ def test_a_design_the_model_is_content_with_is_written_as_operations():
     assert len([p for p in first if isinstance(p, Picture)]) == 3
     assert '"5 by 4"' in script.texts(0)
     assert "not sent" not in script.texts(0)
-    # The check round shows the expanded layers and carries no picture.
+    # The check round shows the expanded layers, the blueprint drawn, and
+    # the same pictures of the video again.
     assert "layer 0:" in script.texts(1)
-    assert all(isinstance(part, str) for part in script.asked[1][2])
+    second = [p for p in script.asked[1][2] if isinstance(p, Picture)]
+    for drawn in second[:2]:
+        assert cv2.imdecode(np.frombuffer(drawn.jpeg, np.uint8), 1) is not None
+    assert [p.seconds for p in second[2:]] == [0.0, 12.0, 24.0]
     assert data["ops"] == HUT["ops"]
     assert data["name"] == "hut"
     assert data["axes"] == dict(bp.AXES)
     assert data["unsure"] == ["by convention: the roof closes at the ridge"]
     assert "0 repair round(s)" in data["source"]
     assert bp.parse(data)[1] == []
+
+
+def test_watching_marks_the_pictures_worth_designing_from():
+    script = Script(
+        {
+            "views": [
+                {"frame": 2, "kind": "plan"},
+                {"frame": 3, "kind": "finished"},
+                {"frame": 99, "kind": "plan"},
+                {"frame": 1, "kind": "pretty"},
+                {"frame": "1", "kind": "plan"},
+                "junk",
+            ]
+        }
+    )
+    log = video.watch(pictures(3), script.ask, script.said.append)
+    assert log["views"] == [{"t": 2.0, "kind": "plan"}, {"t": 4.0, "kind": "finished"}]
+    assert "frame 2 (t=2s)" in script.texts(0)
+    assert script.said == ["t=0s: 0 step(s), 2 view(s)"]
+
+
+def test_the_designer_gets_the_marked_pictures_and_compares_with_the_finished():
+    views = [{"t": 2.0 * i, "kind": "finished"} for i in range(10, 40)]
+    views += [{"t": 2.0 * i, "kind": "plan"} for i in range(5)]
+    views += [{"t": 4.0, "kind": "plan"}, {"t": 999.0, "kind": "plan"}]
+    script = Script(plan(), OK)
+    video.design({"views": views}, pictures(40), script.ask, "hut", print)
+    first = script.asked[0][2]
+    shown = [p.seconds for p in first if isinstance(p, Picture)]
+    assert shown == sorted(shown)
+    assert shown[:5] == [0.0, 2.0, 4.0, 6.0, 8.0]
+    assert len(shown) == 5 + video.VIEWS["finished"]
+    assert (shown[5], shown[-1]) == (20.0, 78.0)
+    assert "t=4s plan" in script.texts(0)
+    assert "t=20s finished" in script.texts(0)
+    again = [p.seconds for p in script.asked[1][2] if isinstance(p, Picture)][2:]
+    assert len(again) == video.COMPARE
+    assert set(again) <= set(shown[5:])
+    assert "t=4s plan" not in script.texts(1)
+
+
+def test_the_drawings_show_the_blueprint_from_four_corners_and_four_sides():
+    boxes = [([0, 3], 0, 0), (0, [0, 2], 0), (0, 0, [0, 2])]
+    lone = {
+        **HUT,
+        "ops": [
+            {"op": "fill", "item": "S", "x": x, "y": y, "z": z} for x, y, z in boxes
+        ],
+    }
+    blueprint, errors = bp.parse(lone)
+    assert errors == []
+    drawings = video._drawing(blueprint)
+    assert len(drawings) == 2
+    for drawn in drawings:
+        sheet = cv2.imdecode(np.frombuffer(drawn.jpeg, np.uint8), 1)
+        high, wide = sheet.shape[0] // 2, sheet.shape[1] // 2
+        tiles = [
+            sheet[y : y + high, x : x + wide] for y in (0, high) for x in (0, wide)
+        ]
+        # Every view shows the blocks, and no two views show them alike.
+        inked = [tile[30:].min(axis=2) < 200 for tile in tiles]
+        assert all(mask.sum() > 50 for mask in inked)
+        assert all(
+            (inked[i] != inked[j]).sum() > 50 for i in range(4) for j in range(i)
+        )
+    empty, _ = bp.parse({**HUT, "ops": []})
+    assert video._drawing(empty) == []
+
+
+def test_what_the_model_found_different_is_said_and_not_kept():
+    script = Script(plan(), plan(differences=["the front is open"]), OK)
+    said = []
+    data = video.design({}, pictures(1), script.ask, "hut", said.append)
+    assert said[-1] == "rewritten (1)\n  - the front is open"
+    assert "differences" not in script.texts(2).split("layer 0:")[0]
+    assert "1 repair round(s)" in data["source"]
 
 
 def test_the_system_text_gives_the_format_and_the_games_own_names():

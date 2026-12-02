@@ -206,7 +206,9 @@ def _write(args: argparse.Namespace) -> int:
             data = video.revise(data, args.wish, ask, say)
             stills = _kept_stills(args.file.with_suffix(".preview.html"))
         else:
-            pictures = sample_video(args.file, every_s=args.every, crop=args.crop)
+            pictures = sample_video(
+                args.file, every_s=args.every, width=args.width, crop=args.crop
+            )
             say(f"{len(pictures)} picture(s) of {args.file}")
             stills = _stills(pictures)
             if args.log:
@@ -307,8 +309,8 @@ def register(sub) -> None:
         "from-video",
         help="have a model write a blueprint from a build video",
         description=(
-            "The video is a reference, not ground truth: what it leaves unclear "
-            "is filled in by convention. Writes the blueprint, the build log "
+            "The pictures of the video are the source: only what none of them "
+            "shows is filled in. Writes the blueprint, the build log "
             "beside it (.log.json) and a preview page, then checks it."
         ),
     )
@@ -332,6 +334,12 @@ def register(sub) -> None:
         type=float,
         default=2.0,
         help="seconds between two pictures (default: 2)",
+    )
+    video_p.add_argument(
+        "--width",
+        type=int,
+        default=1280,
+        help="pictures wider than this are scaled down to it (default: 1280)",
     )
     video_p.add_argument(
         "--crop",
