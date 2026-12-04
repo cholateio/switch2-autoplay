@@ -308,6 +308,18 @@ What the numbers say:
 
 The goals, to run the same tasks again: "Place a row of three 草原的草皮 blocks … using only the single-input tools: look, press, hold_stick, combo, read_guide. Do not call any routine tool. Human form only …", then the same with "a wall three blocks wide and two layers high" and "a square ring … 3 by 3 cells with the middle cell left empty"; each ends with reading the count in the bag.
 
+## Positioning experiments for plan C (2026-12-04, daylight)
+
+Run on the console with fixed inputs and no model calls (local scripts under `fixtures/pokopia/c/`), in human form on flat grass. One 3 wide, 2 high wall of 草原的草皮 was built and taken down; the bag read 99 before and after and nothing was left standing.
+
+- **The top-down camera is a map.** Pitch 0 (`hold_stick R y=-1 ms=1500`) looks straight down: the grid is level on screen, a ground cell is about 117 px, and the picture covers about 16 by 9 cells. The top of a block 2 layers up is about 137 px per cell, so higher layers look bigger and lean away from the middle of the picture.
+- **A `ZL` step is one cell, every time.** 34 steps (5 east and back, 3 north and back, an 18-step loop around the wall), measured from one top-down picture to the next as the character's move minus the ground's move (phase correlation with the character blanked out): every step 0.95 to 1.00 cell, except the first step in a new direction, which reads 1.05 to 1.19 because the measured point is the hair, and the hair swings. Each closed path ended 0.02 to 0.10 cell from its start. No step was lost.
+- **The camera does not keep the character at one place on the screen** (it lags by up to a cell), so the character's screen position alone says nothing; the ground has to be measured as well. Phase correlation between two pictures more than about 3 cells apart gives a wrong answer; chain neighbouring pictures.
+- **Four views around the building:** `hold_stick R x=1 ms=950` four times at the mid pitch gives the four sides. Standing right beside a wall, the view from the wall's far side is filled by the wall itself; step back first.
+- **Four quarter turns do not add up to a full turn**: afterwards the grid was 16.6 degrees off. A closed loop under the top-down camera squared it in two pushes (149 ms, then 40 ms, ending at 0.0): read the angle of the long straight edges, push the right stick about 9 ms per degree towards the tilt, read again. It needs straight edges in the picture: with the wall or a block it found 4 to 17, on bare ground with only the wavy edge between grass and sand it found none.
+- **Not tried:** steps and squaring in Magnet Rise, steps beside or on blocks, reading each cell of a layer from the top-down picture (a grass block on grass shows only by its edge and shadow; other materials were not placed), finding the position again from a saved picture of the site after walking with the stick.
+- **Seen again while taking the wall down:** `break_wall` stopped at its first column (the outline was 95 px in the side view), and after the third column's top block the character no longer faced the wall. `ground`, `rise`, `break_column` per column, and `face_away` once, finished it.
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.
