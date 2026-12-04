@@ -379,7 +379,7 @@ What it took to get there (each was a stop, not a wrong cell):
 
 Model spend of plan C: US$0.20 in two runs.
 
-Still open after plan C: the human form's facing has no check on the picture; a block of the character's colour beside it; names one character apart; a longer run on the console with the new ground measurement (86 saved steps replayed, about 120 new steps walked since, none misread).
+Still open after plan C: the human form's facing has no check on the picture; a block of the character's colour beside it; names one character apart; a longer run on the console with the new ground measurement (86 saved steps replayed, about 120 new steps walked since; the stops among them had the causes listed above).
 
 ## Easy to forget
 
