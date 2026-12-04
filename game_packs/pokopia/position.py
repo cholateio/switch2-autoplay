@@ -25,8 +25,6 @@ SMALLEST = 600
 # moved 1.14 px (28 steps) and the Magnet Rise form 1.10 px (16 positions
 # against one reference picture), 2026-12-04.
 HEAD = {"human": 1.14, "magnet": 1.10}
-BLANK = 150
-_WINDOW = cv2.createHanningWindow((GROUND[2], GROUND[3]), cv2.CV_32F)
 
 
 def _fold(lines: np.ndarray) -> tuple[float, int]:
@@ -84,26 +82,61 @@ def character(top: np.ndarray, form: str) -> tuple[float, float] | None:
     return float(centres[best][0]) + x, float(centres[best][1]) + y
 
 
-def _ground(top: np.ndarray, form: str) -> np.ndarray:
-    x, y, w, h = GROUND
-    grey = cv2.cvtColor(top, cv2.COLOR_BGR2GRAY).astype(np.float32)[
-        y : y + h, x : x + w
-    ]
-    at = character(top, form)
-    if at is not None:
-        cx, cy = int(at[0]) - x, int(at[1]) - y
-        grey[max(0, cy - BLANK) : cy + BLANK, max(0, cx - BLANK) : cx + BLANK] = float(
-            grey.mean()
-        )
-    return grey
+PATCH = 160
+SPACING = 110
+REACH = 330
+# Patches are taken around the character, where the ground is the ground it
+# stands on: lower ground and water further out move less on screen (92 px
+# where the character's ground moved 115) and outvoted it.
+RING = (130, 520)
+AGREE = 6
+
+
+def _fine(picture: np.ndarray) -> np.ndarray:
+    """The fine texture only. The character carries a wide soft shadow that
+    stays put on screen; matched as it is, it votes for no move."""
+    grey = cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return grey - cv2.GaussianBlur(grey, (0, 0), 12)
 
 
 def ground_shift(a: np.ndarray, b: np.ndarray, form: str) -> tuple[float, float, float]:
-    """How far the ground moved on screen from `a` to `b`, in pixels (x, y),
-    and how sure the match is (0 to 1). The character is blanked out first.
-    Reliable up to about three cells."""
-    (dx, dy), response = cv2.phaseCorrelate(_ground(a, form), _ground(b, form), _WINDOW)
-    return float(dx), float(dy), float(response)
+    """How far the ground under the character moved on screen from `a` to
+    `b`, in pixels (x, y), and how sure that is (0 to 1): the share of the
+    ground patches around the character that were found again and agree on
+    one move. Plain ground matches nowhere in particular and does not vote."""
+    x0, y0, w, h = GROUND
+    fine_a, fine_b = _fine(a), _fine(b)
+    at = character(a, form) or (960.0, 540.0)
+    moves = []
+    tried = 0
+    for top in range(y0, y0 + h - PATCH + 1, SPACING):
+        for left in range(x0, x0 + w - PATCH + 1, SPACING):
+            away = max(abs(left + PATCH / 2 - at[0]), abs(top + PATCH / 2 - at[1]))
+            if not RING[0] + PATCH / 2 <= away <= RING[1]:
+                continue
+            tried += 1
+            patch = fine_a[top : top + PATCH, left : left + PATCH]
+            if patch.std() < 1.5:
+                continue
+            x1, y1 = max(x0, left - REACH), max(y0, top - REACH)
+            x2 = min(x0 + w, left + PATCH + REACH)
+            y2 = min(y0 + h, top + PATCH + REACH)
+            scores = cv2.matchTemplate(
+                fine_b[y1:y2, x1:x2], patch, cv2.TM_CCOEFF_NORMED
+            )
+            _, best, _, (mx, my) = cv2.minMaxLoc(scores)
+            if best >= 0.5:
+                moves.append((x1 + mx - left, y1 + my - top))
+    if not moves:
+        return 0.0, 0.0, 0.0
+    moves = np.array(moves, float)
+    close = np.abs(moves[:, None, :] - moves[None, :, :]).max(axis=2) <= AGREE
+    centre = int(close.sum(axis=1).argmax())
+    group = moves[close[centre]]
+    if len(group) < 3:
+        return 0.0, 0.0, 0.0
+    dx, dy = group.mean(axis=0)
+    return float(dx), float(dy), len(group) / tried
 
 
 def moved(a: np.ndarray, b: np.ndarray, form: str) -> tuple[float, float, float] | None:

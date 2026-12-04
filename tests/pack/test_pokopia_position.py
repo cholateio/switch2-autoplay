@@ -7,6 +7,9 @@ import cv2
 import numpy as np
 import pytest
 
+from autoplay.core.pack.loader import PackError
+from autoplay.core.pack.routines import RoutineStopped, load_routines
+
 PACK = Path(__file__).parents[2] / "game_packs" / "pokopia"
 _spec = importlib.util.spec_from_file_location(
     "pokopia_position_t", PACK / "position.py"
@@ -136,3 +139,139 @@ def test_moved_is_none_without_a_character():
     seen = with_character(frame(world), 960, 540, "human")
     assert position.moved(seen, frame(world), "human") is None
     assert position.moved(frame(world), seen, "human") is None
+
+
+class Console:
+    """Scripted hands under the top-down camera. `walks`: the camera follows
+    every ZL step fully, so the ground moves one cell and the character stays
+    put on screen. Otherwise the picture never changes."""
+
+    def __init__(self, picture=None, walks=False, context="explore"):
+        self.world, self.at, self.walks = ground(), [500, 900], walks
+        self.picture, self.state, self.sent = picture, context, []
+
+    def context(self):
+        return self.state
+
+    def frame(self):
+        if self.picture is not None:
+            return self.picture.copy()
+        return with_character(frame(self.world, *self.at), 960, 540, "human")
+
+    def combo(self, held, ms, button=None, stick=None):
+        self.sent.append(("combo", held, stick))
+        if self.walks:
+            self.at[0] += round(stick[1] * position.CELL)
+            self.at[1] -= round(stick[2] * position.CELL)
+
+    def press(self, *args, **kwargs):
+        self.sent.append(("press", *args))
+
+    def stick(self, *args):
+        self.sent.append(("stick", *args))
+
+    def wait(self, ms):
+        pass
+
+    def log(self, **fields):
+        pass
+
+    def template(self, name):
+        raise PackError(f"{name} is missing")
+
+
+def loaded(origin=True):
+    routines = load_routines(PACK / "routines.py")
+    place = routines["where"].run.__globals__["_place"]
+    if origin:
+        place.origin = with_character(frame(ground()), 960, 540, "human")
+    return routines, place
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("walk_to", {"x": 2, "y": 0, "first": "x"}),
+        ("where", {}),
+        ("check_position", {}),
+        ("face", {"direction": "e"}),
+    ],
+)
+def test_walking_needs_an_origin(name, args):
+    routines, _ = loaded(origin=False)
+    hands = Console()
+    with pytest.raises(RoutineStopped, match="mark_origin"):
+        routines[name].run(hands, **args)
+    assert hands.sent == []
+
+
+def test_walk_to_counts_the_cells_it_measured():
+    routines, place = loaded()
+    hands = Console(walks=True)
+    said = routines["walk_to"].run(hands, x=2, y=1, first="y")
+    assert said.startswith("on (2, 1) after 3 steps")
+    steps = [sent[2] for sent in hands.sent if sent[0] == "combo"]
+    assert steps == [("L", 0.0, 1.0), ("L", 1.0, 0.0), ("L", 1.0, 0.0)]
+    assert (place.x, place.y) == (2, 1)
+    assert "cell (2, 1)" in routines["where"].run(hands)
+
+
+def test_a_step_that_reads_zero_stops_and_keeps_the_cell():
+    routines, place = loaded()
+    hands = Console(walks=False)
+    with pytest.raises(RoutineStopped, match="blocked") as stop:
+        routines["walk_to"].run(hands, x=3, y=0, first="x")
+    assert stop.value.step == "step 1"
+    assert (place.x, place.y) == (0, 0)
+    assert "cell (0, 0)" in routines["where"].run(hands)
+
+
+def test_a_step_without_a_character_stops():
+    routines, place = loaded()
+    hands = Console(picture=frame(ground()))
+    with pytest.raises(RoutineStopped, match="not found"):
+        routines["walk_to"].run(hands, x=1, y=0, first="x")
+    assert (place.x, place.y) == (0, 0)
+
+
+def test_a_step_to_the_side_of_where_it_was_sent_is_not_counted():
+    routines, place = loaded()
+    hands = Console(walks=True)
+    turned = hands.combo
+
+    def sideways(held, ms, button=None, stick=None):
+        turned(held, ms, button, (stick[0], stick[2], stick[1]))
+
+    hands.combo = sideways
+    with pytest.raises(RoutineStopped, match="no longer known"):
+        routines["walk_to"].run(hands, x=1, y=0, first="x")
+    assert (place.x, place.y) == (0, 0)
+
+
+def test_square_gives_up_after_six_rounds():
+    routines, _ = loaded(origin=False)
+    hands = Console(picture=turned(blocks(frame(ground())), 12.0))
+    with pytest.raises(RoutineStopped, match=r"still \+1[12]\.\d degrees off"):
+        routines["square"].run(hands)
+    pushes = [sent for sent in hands.sent if sent[:2] == ("stick", "R") and sent[2]]
+    assert len(pushes) == 6 and all(push[2] > 0 for push in pushes)
+
+
+def test_square_is_done_at_once_when_the_grid_is_level():
+    routines, _ = loaded(origin=False)
+    hands = Console(picture=blocks(frame(ground())))
+    assert routines["square"].run(hands).startswith("camera square")
+    assert not [sent for sent in hands.sent if sent[:2] == ("stick", "R") and sent[2]]
+
+
+def test_view_top_is_offered():
+    routines, _ = loaded(origin=False)
+    assert "top" in routines["view"].params["name"].choices
+
+
+def test_take_without_a_label_picture_sends_nothing():
+    routines, _ = loaded(origin=False)
+    hands = Console()
+    with pytest.raises(RoutineStopped, match="no label picture"):
+        routines["take"].run(hands, item="草原的草皮", page=4)
+    assert hands.sent == []

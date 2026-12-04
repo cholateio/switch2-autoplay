@@ -7,6 +7,7 @@ import importlib.util
 from pathlib import Path
 
 from autoplay.core.pack.guard import UnexpectedPicture
+from autoplay.core.pack.loader import PackError
 from autoplay.core.pack.routines import Param, RoutineStopped, routine
 
 _spec = importlib.util.spec_from_file_location(
@@ -14,12 +15,35 @@ _spec = importlib.util.spec_from_file_location(
 )
 checks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(checks)
+_spec = importlib.util.spec_from_file_location(
+    "pokopia_position", Path(__file__).with_name("position.py")
+)
+position = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(position)
 
 PITCH = {"build": 350, "mid": 650, "level": 1000}
 YAW_MS = 950
 STEP_MS = 200
 TURN_MS = 60
 RISE_MS = 300
+# One ZL step of this length is one cell (about 330 steps, 2026-12-04).
+CELL_MS = 150
+DIRECTIONS = {"e": (1, 0), "w": (-1, 0), "n": (0, 1), "s": (0, -1)}
+# A step that went through read 0.85 to 1.09 cell along its way and at most
+# 0.16 off what was expected across it, with 0.45 to 1.0 of the ground
+# patches agreeing; one that was blocked read 0.00 to 0.27 (86 steps replayed
+# through position.moved, about 330 on the console, 2026-12-04).
+STEP_OFF = 0.2
+BLOCKED = 0.3
+BLOCKED_SURE = 0.3
+UNSURE = 0.15
+# A quarter turn slid the character 0.24 to 0.44 cell; a half turn does not
+# finish in one push and slid 0.51 and 0.54, which is out of the cell.
+SLIDE = (0.1, 0.5)
+# Walking back to the origin read 0.01 to 0.13 cell; one step short, 1.02 and 1.13.
+ORIGIN_OFF = 0.25
+SQUARE = 0.7
+SQUARE_ROUNDS = 6
 # Scores of the white lettering: the same prompt 0.99 to 1.0, another one at most 0.67.
 SEEN = 0.85
 STANDING = 130
@@ -32,6 +56,11 @@ RISEN = 0.04
 CONFIRM_ROI = (380, 880, 760, 120)
 NOTE_PP_ROI = (700, 440, 540, 240)
 BERRY_ROI = (438, 195, 90, 90)
+
+
+def _top(hands) -> None:
+    hands.stick("R", 0.0, -1.0, 1500)
+    hands.wait(500)
 
 
 def _pitch(hands, value: int) -> None:
@@ -56,14 +85,18 @@ def _prompt(hands, frame, name: str) -> bool:
 
 
 @routine(
-    "Set the camera to a fixed view. build: steep, for work on the ground. mid: "
-    "for walls up to 4 layers and for breaking. level: for anything higher. "
-    "side: turn the camera 90 degrees to the right, pitch unchanged, to see "
-    "what the character hides. back: undo `side`.",
-    name=Param(str, choices=("build", "mid", "level", "side", "back")),
+    "Set the camera to a fixed view. top: straight down, the map view; the "
+    "grid is level on screen. build: steep, for work on the ground. mid: for "
+    "walls up to 4 layers and for breaking. level: for anything higher. side: "
+    "turn the camera 90 degrees to the right, pitch unchanged, to see what the "
+    "character hides. back: undo `side` (do it before walk_to: a step goes "
+    "where the camera says east is).",
+    name=Param(str, choices=("top", "build", "mid", "level", "side", "back")),
 )
 def view(hands, name):
-    if name == "side":
+    if name == "top":
+        _top(hands)
+    elif name == "side":
         hands.stick("R", 1.0, 0.0, YAW_MS)
     elif name == "back":
         hands.stick("R", -1.0, 0.0, YAW_MS)
@@ -640,6 +673,469 @@ def break_wall(hands, width, layers):
                 step=f"column {column}, {stop.step}",
             ) from None
     return f"wall taken down: {width * layers} blocks"
+
+
+class _Place:
+    """Where the character is, in cells from the origin (x east, y north),
+    since `mark_origin`. Kept in memory only: a stopped run starts over."""
+
+    def __init__(self) -> None:
+        self.origin = None
+        self.x = self.y = 0
+        # How far the character stands from the middle of its cell.
+        self.off = [0.0, 0.0]
+        self.facing = "n"
+        self.last = "nothing measured yet"
+
+
+_place = _Place()
+
+
+def _form(hands, step: str) -> str:
+    context = hands.context()
+    if context == "placing":
+        return "magnet"
+    if context == "explore":
+        return "human"
+    raise RoutineStopped(f"needs explore or Magnet Rise, not {context}", step=step)
+
+
+def _rest(hands):
+    """A top-down picture taken once the camera has stopped following."""
+    last = hands.frame()
+    for _ in range(10):
+        hands.wait(250)
+        now = hands.frame()
+        if checks.changed_fraction(last, now, position.GROUND) < 0.004:
+            return now
+        last = now
+    return last
+
+
+def _square(hands) -> tuple[float, int, int]:
+    _top(hands)
+    angle, edges = 0.0, 0
+    for reading in range(1, SQUARE_ROUNDS + 1):
+        got = position.tilt(_rest(hands))
+        if got is None or got[1] < 2:
+            # One edge can be a shadow; a second look after the picture settles.
+            hands.wait(500)
+            got = position.tilt(_rest(hands))
+        if got is None or got[1] < 2:
+            raise RoutineStopped(
+                "too few straight edges in the top-down picture to square the "
+                "camera; stand where a block or the border of the grass shows",
+                step=f"reading {reading}",
+            )
+        angle, edges = got
+        hands.log(routine="square", reading=reading, tilt=round(angle, 1), edges=edges)
+        if abs(angle) < SQUARE:
+            return angle, edges, reading
+        # A positive tilt needs a push to x=+1. Full deflection turns about
+        # 110 degrees a second and cannot do less than 2 to 4 degrees; 0.6
+        # turns about half as fast.
+        sign = 1.0 if angle > 0 else -1.0
+        if abs(angle) > 6:
+            hands.stick("R", sign, 0.0, int(min(400, abs(angle) * 9)))
+        else:
+            hands.stick("R", 0.6 * sign, 0.0, int(max(16, abs(angle) * 18)))
+        hands.wait(400)
+    raise RoutineStopped(
+        f"the camera is still {angle:+.1f} degrees off after {SQUARE_ROUNDS} "
+        f"readings ({edges} edges)",
+        step=f"reading {SQUARE_ROUNDS}",
+    )
+
+
+@routine(
+    "Turn the camera until the grid is level on screen, under the top-down "
+    "view. Reads the straight edges of blocks, or the border of the grass. "
+    "Call it when a row of blocks looks tilted, and after `view side`/`back` "
+    "or break_column. Leaves the top-down view on."
+)
+def square(hands):
+    _form(hands, "start")
+    angle, edges, readings = _square(hands)
+    return (
+        f"camera square: {angle:+.1f} degrees from {edges} edges, {readings} readings"
+    )
+
+
+def _measure(hands, before, form: str, step: str):
+    got = position.moved(before, _rest(hands), form)
+    if got is None or got[2] < UNSURE:
+        # A picture caught mid-effect does not match; look once more.
+        hands.wait(600)
+        got = position.moved(before, _rest(hands), form)
+    if got is None:
+        raise RoutineStopped(
+            "the character was not found in the top-down picture; the position "
+            f"is unknown from here ({_where()})",
+            step=step,
+        )
+    return got
+
+
+def _step(hands, direction: str, form: str, step: str, loose: bool = False) -> None:
+    """One ZL step, measured. On return the character is on the next cell's
+    middle and `_place` says so; otherwise RoutineStopped, with `_place` left
+    at what is known."""
+    dx, dy = DIRECTIONS[direction]
+    before = _rest(hands)
+    hands.combo("ZL", CELL_MS, stick=("L", float(dx), float(dy)))
+    hands.wait(300)
+    east, north, sure = _measure(hands, before, form, step)
+    want = (dx - _place.off[0], dy - _place.off[1])
+    along = east * dx + north * dy
+    _place.last = (
+        f"step {direction} read ({east:+.2f}, {north:+.2f}) cells, match {sure:.2f}"
+    )
+    hands.log(
+        routine="walk",
+        step=step,
+        direction=direction,
+        east=round(east, 2),
+        north=round(north, 2),
+        sure=round(sure, 2),
+        cell=[_place.x, _place.y],
+    )
+    if sure >= UNSURE and (
+        loose or (abs(east - want[0]) <= STEP_OFF and abs(north - want[1]) <= STEP_OFF)
+    ):
+        if loose and not 0.5 <= along <= 1.6:
+            raise RoutineStopped(
+                f"the step {direction} read {along:.2f} cell; that cell may be taken",
+                step=step,
+            )
+        _place.x, _place.y, _place.off = _place.x + dx, _place.y + dy, [0.0, 0.0]
+        return
+    if max(abs(east), abs(north)) < BLOCKED and sure >= BLOCKED_SURE:
+        _place.off = [_place.off[0] + east, _place.off[1] + north]
+        raise RoutineStopped(
+            f"blocked: the step {direction} moved {along:.2f} cell. Still on "
+            f"({_place.x}, {_place.y})",
+            step=step,
+        )
+    raise RoutineStopped(
+        f"the step {direction} read ({east:+.2f}, {north:+.2f}) cells with a match "
+        f"of {sure:.2f}, where ({want[0]:+.2f}, {want[1]:+.2f}) was expected. The "
+        f"position is no longer known for sure: the program still says "
+        f"({_place.x}, {_place.y}). Call check_position, or mark_origin again",
+        step=step,
+    )
+
+
+def _empty_hand(hands, form: str) -> None:
+    """An item carried over the head hides half of the hair and moves the
+    reading 0.24 cell: pictures that are compared are taken empty-handed."""
+    if _in_hand(hands, hands.frame()) is None:
+        return
+    if form == "human":
+        hands.press("R")
+        hands.wait(700)
+    else:
+        # Opening the bag puts the item back.
+        _open_bag(hands)
+        hands.press("B")
+        hands.wait(900)
+    if _in_hand(hands, hands.frame()) is not None:
+        raise RoutineStopped("the item in hand was not put away", step="empty the hand")
+
+
+def _ready(hands, step: str) -> str:
+    """The form, at ground level under the top-down camera."""
+    form = _form(hands, step)
+    if form == "magnet":
+        # Risen, the form looks different from above and is not found.
+        _descend(hands)
+    _top(hands)
+    # A step goes where the camera says east is: more than a few degrees off
+    # and its reading no longer fits a cell.
+    got = position.tilt(_rest(hands))
+    if got is not None and got[1] >= 2 and abs(got[0]) > 3:
+        _square(hands)
+    return form
+
+
+def _need_origin(step: str) -> None:
+    if _place.origin is None:
+        raise RoutineStopped("no origin yet: call mark_origin first", step=step)
+
+
+def _where() -> str:
+    return (
+        f"cell ({_place.x}, {_place.y}), facing {_place.facing}, "
+        f"{abs(_place.off[0]) + abs(_place.off[1]):.2f} cell off its middle"
+    )
+
+
+@routine(
+    "Make the cell the character stands on the origin (0, 0) of a grid: x "
+    "grows to the east (screen right under the top-down view), y to the north "
+    "(screen up). Squares the camera, puts away what is in hand, turns the "
+    "character north and steps one cell west and back to settle on the cell's "
+    "middle (the cell to the west must be free). Call it once on open ground "
+    "before walk_to; the position is forgotten when the run ends."
+)
+def mark_origin(hands):
+    form = _ready(hands, "start")
+    _empty_hand(hands, form)
+    _square(hands)
+    _place.origin, _place.off = None, [0.0, 0.0]
+    # Two pushes: one turns the character a quarter turn at most.
+    for step, direction in (("settle west", "w"), ("settle east", "e")):
+        hands.stick("L", 0.0, 1.0, TURN_MS)
+        hands.wait(400)
+        _step(hands, direction, form, step, loose=True)
+    _place.origin = _rest(hands)
+    _place.x = _place.y = 0
+    _place.off, _place.facing = [0.0, 0.0], "n"
+    return "origin marked at (0, 0), facing n; x is east, y is north"
+
+
+def _walk(hands, x: int, y: int, first: str, form: str) -> int:
+    legs = [("x", x - _place.x), ("y", y - _place.y)]
+    if first == "y":
+        legs.reverse()
+    taken = 0
+    for axis, cells in legs:
+        direction = {"x": "ew", "y": "ns"}[axis][0 if cells > 0 else 1]
+        for _ in range(abs(cells)):
+            taken += 1
+            _step(hands, direction, form, f"step {taken}")
+    return taken
+
+
+@routine(
+    "Walk to cell (x, y) of the grid set by mark_origin, one measured cell at "
+    "a time: first along `first` (x or y), then along the other axis. It does "
+    "not go around anything: choose `first` so that the way is free, or walk "
+    "in two calls. Every step is measured on the top-down picture; a step "
+    "that is blocked or reads wrong stops it, and it says which cell it is "
+    "on. The character keeps facing the same way. In Magnet Rise it descends "
+    "to the ground first. Leaves the top-down view on.",
+    x=Param(int, -20, 20),
+    y=Param(int, -20, 20),
+    first=Param(str, choices=("x", "y")),
+)
+def walk_to(hands, x, y, first):
+    _need_origin("start")
+    form = _ready(hands, "start")
+    taken = _walk(hands, x, y, first, form)
+    return f"on ({_place.x}, {_place.y}) after {taken} steps, facing {_place.facing}"
+
+
+@routine(
+    "Say which cell the program has the character on, which way it faces and "
+    "what the last measurement read. Sends nothing."
+)
+def where(hands):
+    _need_origin("start")
+    return f"{_where()}; {_place.last}"
+
+
+@routine(
+    "Check the position against the picture taken by mark_origin: walks back "
+    "to (0, 0) along x then y (through (-1, 0), which must be free), puts "
+    "away what is in hand, and compares. Stops when the character is more "
+    "than a quarter cell from where the origin was, saying how far."
+)
+def check_position(hands):
+    _need_origin("start")
+    form = _ready(hands, "start")
+    _empty_hand(hands, form)
+    # The same last step as when the origin picture was taken: the camera
+    # then leaves the character at the same place on screen.
+    _walk(hands, -1, 0, "x", form)
+    _step(hands, "e", form, "last step")
+    got = position.moved(_place.origin, _rest(hands), form)
+    if got is None or got[2] < UNSURE:
+        raise RoutineStopped(
+            "the picture does not match the origin's any more (more than about "
+            "3 cells away, or the ground has changed)",
+            step="compare",
+        )
+    east, north, sure = got
+    hands.log(
+        routine="check_position",
+        east=round(east, 2),
+        north=round(north, 2),
+        sure=round(sure, 2),
+    )
+    _place.last = (
+        f"origin check read ({east:+.2f}, {north:+.2f}) cells, match {sure:.2f}"
+    )
+    if max(abs(east), abs(north)) >= ORIGIN_OFF:
+        raise RoutineStopped(
+            f"the character is ({east:+.2f}, {north:+.2f}) cells from the origin "
+            "while the program has it on (0, 0): the grid has slipped. Take "
+            "down what was built on it and mark_origin again",
+            step="compare",
+        )
+    return f"position confirmed: ({east:+.2f}, {north:+.2f}) cell from the origin"
+
+
+def _front(frame, form: str) -> str | None:
+    """Magnet Rise only: the side the game's dashed target square is on."""
+    box, at = checks.outline(frame), position.character(frame, form)
+    if form != "magnet" or box is None or at is None:
+        return None
+    east = (box[0] + box[2] / 2 - at[0]) / position.CELL
+    north = -(box[1] + box[3] / 2 - at[1]) / position.CELL
+    if max(abs(east), abs(north)) < 0.3:
+        return None
+    if abs(east) > abs(north):
+        return "e" if east > 0 else "w"
+    return "n" if north > 0 else "s"
+
+
+def _recentre(hands, form: str) -> None:
+    turned = "nesw"
+    behind = turned[(turned.index(_place.facing) + 2) % 4]
+    back = turned[(turned.index(behind) + 2) % 4]
+    _step(hands, behind, form, "recentre")
+    _step(hands, back, form, "recentre back")
+
+
+def _quarter(hands, direction: str, form: str) -> None:
+    dx, dy = DIRECTIONS[direction]
+    if _place.off[0] * dx + _place.off[1] * dy > 0.05:
+        # Another slide the same way would leave the cell.
+        _recentre(hands, form)
+    before = _rest(hands)
+    hands.stick("L", float(dx), float(dy), TURN_MS)
+    hands.wait(400)
+    east, north, sure = _measure(hands, before, form, f"turn {direction}")
+    along, across = east * dx + north * dy, abs(east * dy) + abs(north * dx)
+    _place.last = (
+        f"turn {direction} slid ({east:+.2f}, {north:+.2f}) cells, match {sure:.2f}"
+    )
+    hands.log(
+        routine="face", direction=direction, east=round(east, 2), north=round(north, 2)
+    )
+    _place.off = [_place.off[0] + east, _place.off[1] + north]
+    if max(abs(_place.off[0]), abs(_place.off[1])) >= SLIDE[1] or across > 0.2:
+        raise RoutineStopped(
+            f"the turn moved the character ({east:+.2f}, {north:+.2f}) cells, out "
+            "of its cell or sideways: the position is no longer known for sure. "
+            "Call check_position, or mark_origin again",
+            step=f"turn {direction}",
+        )
+    if along < SLIDE[0]:
+        raise RoutineStopped(
+            f"the push {direction} did not move the character ({along:+.2f} cell): "
+            "something is in the way, and whether it turned is not known",
+            step=f"turn {direction}",
+        )
+    _place.facing = direction
+
+
+@routine(
+    "Turn the character to face n, e, s or w of the grid, staying on its "
+    "cell. A block is placed in, and Y breaks, the cell in front. A half turn "
+    "is made as two quarter turns. The turn slides the character a little "
+    "inside its cell; the next step puts it back. In Magnet Rise the game's "
+    "dashed target square is read afterwards to confirm the side.",
+    direction=Param(str, choices=("n", "e", "s", "w")),
+)
+def face(hands, direction):
+    _need_origin("start")
+    form = _ready(hands, "start")
+    turned = "nesw"
+    apart = (turned.index(direction) - turned.index(_place.facing)) % 4
+    if apart == 2:
+        _quarter(hands, turned[(turned.index(_place.facing) + 1) % 4], form)
+    if apart:
+        _quarter(hands, direction, form)
+    seen = _front(_rest(hands), form)
+    if seen is not None and seen != direction:
+        raise RoutineStopped(
+            f"the target square is to the {seen}, not the {direction}",
+            step="confirm",
+        )
+    confirmed = "seen on the target square" if seen else "not confirmed on the picture"
+    return f"facing {direction} on ({_place.x}, {_place.y}); {confirmed}"
+
+
+def _label(hands, item: str):
+    try:
+        wanted = hands.template(f"bag/{item.encode().hex()}.png")
+    except PackError:
+        raise RoutineStopped(
+            f"no label picture for {item}: cut one first "
+            "(fixtures/pokopia/cut_templates.py label)",
+            step="start",
+        ) from None
+    return (wanted.max(axis=2) > 127).astype("uint8")
+
+
+@routine(
+    "Take an item out of the bag by its name: opens the bag on `page`, moves "
+    "the cursor cell by cell and reads the name label until it matches, then "
+    "presses A. If the name is not on that page it closes the bag and, when "
+    "something was in hand before, takes that again. Needs a label picture of "
+    "the name (kept locally). Two stacks can carry one name: it takes the "
+    "first.",
+    item=Param(str),
+    page=Param(int, 1, 4),
+)
+def take(hands, item, page):
+    wanted = _label(hands, item)
+    held = None
+    if _in_hand(hands, hands.frame()) is not None:
+        # Opened with an item in hand, the bag starts on that item.
+        frame, held_page, held_cell = _bag_cell(hands, "open the bag")
+        held = (held_page, held_cell, checks.bag_label(frame))
+    for row in (1, 2, 3):
+        for column in range(1, 11):
+            try:
+                _goto(hands, page, row, column)
+            except RoutineStopped:
+                # The cursor does not enter an empty cell: the row ends here.
+                break
+            label = checks.bag_label(hands.frame())
+            if label is not None and checks.same_label(label, wanted):
+                _press_if(
+                    hands,
+                    "A",
+                    lambda frame: (
+                        (seen := checks.bag_label(frame)) is not None
+                        and checks.same_label(seen, wanted)
+                    ),
+                    "take",
+                    "the label under the cursor was no longer that name",
+                )
+                hands.wait(1000)
+                if hands.context() == "bag" or _in_hand(hands, hands.frame()) is None:
+                    raise RoutineStopped("the item was not taken out", step="take")
+                return f"{item} in hand, from page {page} row {row} column {column}"
+    if held is not None and held[2] is not None:
+        _goto(hands, held[0], *held[1])
+        again = checks.bag_label(hands.frame())
+        if again is not None and checks.same_label(again, held[2]):
+            _retake(hands, "take the old item again")
+            raise RoutineStopped(
+                f"{item} is not on page {page}; what was in hand is in hand again",
+                step="search",
+            )
+    for _ in range(3):
+        if hands.context() != "bag":
+            break
+        hands.press("B")
+        hands.wait(900)
+    raise RoutineStopped(
+        f"{item} is not on page {page}; the bag is closed, nothing is in hand",
+        step="search",
+    )
+
+
+@routine("Put away what is in hand, in either form. Nothing in hand: nothing happens.")
+def put_away(hands):
+    form = _form(hands, "start")
+    if _in_hand(hands, hands.frame()) is None:
+        return "nothing was in hand"
+    _empty_hand(hands, form)
+    return "put away"
 
 
 @routine(

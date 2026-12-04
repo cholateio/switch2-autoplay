@@ -156,18 +156,22 @@ def same_count(a: np.ndarray, b: np.ndarray) -> bool:
 
 
 def cell_icon(bgr: np.ndarray, cell: tuple[int, int]) -> np.ndarray:
-    """The middle of the item picture in the bag cell (row, column)."""
+    """The item picture in the bag cell (row, column), down to where the
+    count begins: the count's first digit is drawn over the picture's lower
+    right corner, and 30 turning into 29 made the whole picture differ by
+    1.96 grey levels, more than another item is allowed to."""
     row, column = cell
     x, y = BAG_COLUMNS[column - 1], BAG_ROWS[row - 1]
-    return bgr[y - 28 : y + 28, x - 28 : x + 28].copy()
+    return bgr[y - 28 : y + 6, x - 28 : x + 28].copy()
 
 
 def same_icon(a: np.ndarray, b: np.ndarray) -> bool:
     """Whether two cell pictures show the same item. The bag is a still
-    picture, so the same item in the same cell differs by 0.07 to 0.13 grey
-    levels on average; the most alike other block on the page, another grass
-    block, by 2.8. Correlation alone is not enough: it scored two different
-    blocks 0.907."""
+    picture, so the same item in the same cell differs by 0.05 to 0.16 grey
+    levels on average, whatever its count and the time of day; other blocks
+    by 20 or more, and the most alike one seen, another grass block, by 2.8
+    (on the picture including the corner the count covers). Correlation alone
+    is not enough: it scored two different blocks 0.907."""
     if a.shape != b.shape or a.std() < 1 or b.std() < 1:
         return False
     return float(np.abs(a.astype(np.int16) - b).mean()) < 1.0
@@ -212,3 +216,53 @@ def bag_cursor(bgr: np.ndarray) -> tuple[int, int] | None:
             if yellow > best:
                 best, where = yellow, (r + 1, c + 1)
     return where if best > 0.1 else None
+
+
+# The name of the item under the cursor, in a bubble with an orange border
+# drawn above the cell; near the bag's edge it is not centred on the cell.
+LABEL_REACH = 260
+
+
+def bag_label(bgr: np.ndarray) -> np.ndarray | None:
+    """The lettering of the name label above the bag's cursor, as a mask cut
+    to the lettering; None when no label is shown (no bag, an empty cell, or
+    a stack lifted for a swap)."""
+    cursor = bag_cursor(bgr)
+    if cursor is None:
+        return None
+    x, y = BAG_COLUMNS[cursor[1] - 1], BAG_ROWS[cursor[0] - 1]
+    left = max(0, x - LABEL_REACH)
+    area = bgr[y - 160 : y - 50, left : x + LABEL_REACH]
+    hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
+    border = cv2.inRange(hsv, np.array((8, 90, 200)), np.array((26, 255, 255)))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(border)
+    bubble = None
+    for i in range(1, count):
+        _, _, w, h, _ = stats[i]
+        if w >= 90 and 50 <= h <= 95 and (bubble is None or w > stats[bubble][2]):
+            bubble = i
+    if bubble is None:
+        return None
+    bx, by, bw, _, _ = stats[bubble]
+    inside = area[by + 8 : by + 56, bx + 12 : bx + bw - 12]
+    dark = (cv2.cvtColor(inside, cv2.COLOR_BGR2GRAY) < 140).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(dark)
+    for i in range(1, count):
+        if stats[i][4] < 10:
+            dark[labels == i] = 0
+    ys, xs = np.nonzero(dark)
+    if len(xs) < 30:
+        return None
+    return dark[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+
+
+def same_label(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two label masks spell the same name. The same name scored
+    0.996 to 1.0 (four columns, day and night); ten other names at most 0.351
+    (草原的草皮 against 山岳的草皮). Names one character apart were not on
+    that page, so the bar sits just under the lowest same-name score."""
+    if abs(a.shape[0] - b.shape[0]) > 3 or abs(a.shape[1] - b.shape[1]) > 3:
+        return False
+    h, w = min(a.shape[0], b.shape[0]), min(a.shape[1], b.shape[1])
+    a, b = a[:h, :w] > 0, b[:h, :w] > 0
+    return float((a & b).sum() / max(1, (a | b).sum())) >= 0.95
