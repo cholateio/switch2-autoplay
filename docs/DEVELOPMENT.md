@@ -331,6 +331,8 @@ Run on the console with fixed inputs and no model calls (local scripts under `fi
 
 Console, fixed inputs, no model calls (`fixtures/pokopia/c/m.py`, every step's two pictures kept under `fixtures/pokopia/lab/steps/`). About 330 `ZL` steps. Three blocks of 草原的草皮 were placed and taken back; the bag read 99 before and after, its 23 cells on page 4 were compared one by one with the first picture, three 原味沙拉 were eaten.
 
+Sureness in this table is the response of one phase correlation over the whole picture, the measure used that night; it was replaced the next day (see the end of this section).
+
 | Asked | Measured | Verdict |
 | --- | --- | --- |
 | A turn in place keeps the character in its cell (under 0.5 cell off the middle), and the next step ends within 0.15 cell of a cell's middle; four directions, both forms | Quarter turns (60 ms push): slide 0.26 to 0.40 cell (human), 0.24 to 0.44 (Magnet Rise); after the next steps 0.01 to 0.12 cell off (human), 0.00 to 0.09 (Magnet Rise). A half turn does not finish in 60 ms (it ended 90 or 135 degrees short) and slid 0.51 and 0.54 | passes for quarter turns; a half turn is done as two quarter turns |
@@ -354,6 +356,30 @@ What the numbers rest on, and what they do not cover:
 - **Swapping two bag cells:** X lifts the stack, X on another cell swaps (the other stack is now lifted), Y on the emptied cell puts all of it down (A puts down one). No label is shown while a stack is lifted.
 - **There are two stacks of 草原的草皮** on page 4 (row 1, columns 4 and 5); a name does not identify a cell.
 - `break_column` needs the mid view; called under the top-down camera it finds no outline.
+- **The ground's move is now a vote of patches** (2026-12-05). The same misreading came back with the pictures saved: the step had happened, the whole-picture match answered "no move". Two things answer that way: the wide soft shadow the character carries, which stays put on screen, and, in another step, lower ground and water further out, which move less (92 px where the character's ground moved 115). `position.ground_shift` now matches the fine texture of 160 px patches in a ring around the character and takes the move most of them agree on; its sureness is the share that agree. The 86 saved steps replayed: 85 real steps 0.85 to 1.08 with 0.45 to 1.00 agreeing, the one step where the dozing character did not move 0.06 with 1.00.
+
+## M5 plan C acceptance (2026-12-05, night)
+
+Four blocks at four given cells of a grid marked on open ground, two kinds alternating: stand on (0, 0) facing north for 草原的草皮 on (0, 1); (2, 0) north for 時尚石頭地磚 on (2, 1); (3, 2) west for 草原的草皮 on (2, 2); (0, 3) south for 時尚石頭地磚 on (0, 2); then walk to (4, 0) and check the position against the origin's picture.
+
+| Run | Result |
+| --- | --- |
+| Fixed sequence of routines, no model, Magnet Rise | All four placed (each counted in the bag); `check_position` read (-0.05, -0.12) cell. The top-down picture shows the four blocks on the four cells, kinds as asked (judged by the owner) |
+| `ap play` with the same task as its goal, human form, limit US$1 | 11 model calls, US$0.12; no routine stopped; `check_position` read (0.00, +0.09). The top-down picture shows the same four blocks. The model, looking at its own slanted screenshot afterwards, reported the two rear blocks as lying on top of the two front ones: it took depth for height. The build was right, its reading was not |
+| Taking it down, with `mark_origin`, `walk_to` and `break_column` | Four broken; `check_position` (+0.08, +0.08); the bag reads 草原的草皮 99 and 時尚石頭地磚 30 again, and the 23 cells of page 4 show the same items as before the first test |
+
+What it took to get there (each was a stop, not a wrong cell):
+
+- First fixed run stopped after the second block: the highlights of the blue tile just placed were taken for the Magnet Rise form. Fixed in `position.character` (the form's patch is paler).
+- Second: squaring found one edge after a push and stopped. `position.tilt` now reads block edges and the grass border together (11 to 28 edges where it had 2 to 9).
+- Third: after `face w` the character stood 0.39 cell towards the cell it then filled; the block pushed it back out and the next step read 0.58 cell off the expected. `face` now steps away and back after turning, so the character stands on the middle of its cell before anything is placed.
+- A run was cut by the emergency stop (F12 seen down); nothing wrong in the game, started over.
+- First model run (6 calls, US$0.08) stopped at `face w`, as told, and reported it: with the last block still in the human form's hand the turn's slide read (+0.07, +0.24). `face` now puts the item away first.
+- Magnet Rise costs PP all the time: a full gauge lasted about 6 minutes of this work, and the game refuses Y at zero. 19 原味沙拉 were eaten over the night.
+
+Model spend of plan C: US$0.20 in two runs.
+
+Still open after plan C: the human form's facing has no check on the picture; a block of the character's colour beside it; names one character apart; a longer run on the console with the new ground measurement (86 saved steps replayed, about 120 new steps walked since, none misread).
 
 ## Easy to forget
 

@@ -1056,7 +1056,8 @@ def _quarter(hands, direction: str, form: str) -> None:
     "cell. A block is placed in, and Y breaks, the cell in front. A half turn "
     "is made as two quarter turns. The turn slides the character inside its "
     "cell, so it then steps one cell away (behind it, or to a side) and back "
-    "to stand on the middle again: one of those cells must be free. In "
+    "to stand on the middle again: one of those cells must be free. It puts "
+    "away what is in hand before it turns: take the item afterwards. In "
     "Magnet Rise the game's dashed target square is read afterwards to "
     "confirm the side.",
     direction=Param(str, choices=("n", "e", "s", "w")),
@@ -1066,6 +1067,10 @@ def face(hands, direction):
     form = _ready(hands, "start")
     turned = "nesw"
     apart = (turned.index(direction) - turned.index(_place.facing)) % 4
+    if apart:
+        # Carried over the head, an item hides a different part of the hair
+        # after the turn, and the slide read (+0.07, +0.24) for a turn west.
+        _empty_hand(hands, form)
     if apart == 2:
         _quarter(hands, turned[(turned.index(_place.facing) + 1) % 4], form)
     if apart:
