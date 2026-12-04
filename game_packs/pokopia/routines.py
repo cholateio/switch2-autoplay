@@ -777,6 +777,14 @@ def _measure(hands, before, form: str, step: str):
             f"is unknown from here ({_where()})",
             step=step,
         )
+    if got[2] < UNSURE:
+        raise RoutineStopped(
+            f"the ground before and after does not match (match {got[2]:.2f}), so "
+            "the move cannot be measured; the position is no longer known for "
+            f"sure. The program still says {_where()}. Call check_position, or "
+            "mark_origin again",
+            step=step,
+        )
     return got
 
 
@@ -803,9 +811,7 @@ def _step(hands, direction: str, form: str, step: str, loose: bool = False) -> N
         sure=round(sure, 2),
         cell=[_place.x, _place.y],
     )
-    if sure >= UNSURE and (
-        loose or (abs(east - want[0]) <= STEP_OFF and abs(north - want[1]) <= STEP_OFF)
-    ):
+    if loose or (abs(east - want[0]) <= STEP_OFF and abs(north - want[1]) <= STEP_OFF):
         if loose and not 0.5 <= along <= 1.6:
             raise RoutineStopped(
                 f"the step {direction} read {along:.2f} cell; that cell may be taken",

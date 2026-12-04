@@ -184,7 +184,10 @@ class Console:
         pass
 
     def template(self, name):
-        raise PackError(f"{name} is missing")
+        if name.startswith("bag/"):
+            raise PackError(f"{name} is missing")
+        # No prompt matches a blank picture: nothing is in hand.
+        return np.zeros((44, 150, 3), np.uint8)
 
 
 def loaded(origin=True):
@@ -282,3 +285,37 @@ def test_take_without_a_label_picture_sends_nothing():
     with pytest.raises(RoutineStopped, match="no label picture"):
         routines["take"].run(hands, item="草原的草皮", page=4)
     assert hands.sent == []
+
+
+def test_a_turn_that_cannot_be_measured_stops_and_keeps_what_is_known():
+    routines, place = loaded()
+    hands = Console()
+    pushed = hands.stick
+
+    def another_place(which, x, y, ms):
+        pushed(which, x, y, ms)
+        if which == "L":
+            hands.world = ground(seed=11)
+
+    hands.stick = another_place
+    with pytest.raises(RoutineStopped, match="cannot be measured") as stop:
+        routines["face"].run(hands, direction="e")
+    assert stop.value.step == "turn e"
+    assert place.facing == "n" and place.off == [0.0, 0.0]
+    assert (place.x, place.y) == (0, 0)
+    assert not [sent for sent in hands.sent if sent[0] == "combo"]
+
+
+def test_a_step_that_cannot_be_measured_is_not_counted():
+    routines, place = loaded()
+    hands = Console()
+    stepped = hands.combo
+
+    def another_place(held, ms, button=None, stick=None):
+        stepped(held, ms, button, stick)
+        hands.world = ground(seed=11)
+
+    hands.combo = another_place
+    with pytest.raises(RoutineStopped, match="cannot be measured"):
+        routines["walk_to"].run(hands, x=1, y=0, first="x")
+    assert (place.x, place.y) == (0, 0)
