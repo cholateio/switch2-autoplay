@@ -10,15 +10,21 @@ CELL = 117.0
 # No HUD in here: the prompts sit left and below, the move wheel bottom right.
 GROUND = (230, 60, 1270, 800)
 EDGES = (100, 40, 1400, 960)
-# The camera trails the character by at most a few cells, so it is looked for
-# around the middle only; water and flowers further out have its colours too.
-NEAR = (460, 140, 1000, 800)
+# The camera keeps the character within about 100 px of the middle (seen 870
+# to 1052 across, 465 to 635 down), so it is looked for there only: water
+# further out has the Magnet Rise form's colour and was taken for it twice.
+NEAR = (700, 300, 520, 480)
 # HSV ranges: the human form's red hair, the Magnet Rise form's pale blue body.
 COLOURS = {
     "human": ((160, 120, 90), (180, 255, 255)),
     "magnet": ((95, 40, 180), (130, 200, 255)),
 }
 SMALLEST = 600
+# What stands above the ground is drawn further from the middle of the screen
+# than the cell under it. For every px the cell moved, the human form's hair
+# moved 1.14 px (28 steps) and the Magnet Rise form 1.10 px (16 positions
+# against one reference picture), 2026-12-04.
+HEAD = {"human": 1.14, "magnet": 1.10}
 BLANK = 150
 _WINDOW = cv2.createHanningWindow((GROUND[2], GROUND[3]), cv2.CV_32F)
 
@@ -103,12 +109,13 @@ def ground_shift(a: np.ndarray, b: np.ndarray, form: str) -> tuple[float, float,
 def moved(a: np.ndarray, b: np.ndarray, form: str) -> tuple[float, float, float] | None:
     """How many cells the character moved over the ground from `a` to `b`:
     (east, north, how sure). The camera follows only part of the way, so it
-    is the character's move on screen minus the ground's. None when the
-    character is not found in either picture."""
+    is the character's move on screen, brought down to the ground by HEAD,
+    minus the ground's. None when the character is not found in either
+    picture."""
     before, after = character(a, form), character(b, form)
     if before is None or after is None:
         return None
     dx, dy, response = ground_shift(a, b, form)
-    east = (after[0] - before[0] - dx) / CELL
-    north = -(after[1] - before[1] - dy) / CELL
+    east = ((after[0] - before[0]) / HEAD[form] - dx) / CELL
+    north = -((after[1] - before[1]) / HEAD[form] - dy) / CELL
     return east, north, response

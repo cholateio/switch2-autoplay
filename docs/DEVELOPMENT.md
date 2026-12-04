@@ -327,6 +327,34 @@ Run on the console with fixed inputs and no model calls (local scripts under `fi
 - **Not tried:** steps beside or on blocks, reading the cells of a layer by program, finding the position again from a saved picture of the site after walking with the stick.
 - **Seen again while taking the wall down:** `break_wall` stopped at its first column (the outline was 95 px in the side view), and after the third column's top block the character no longer faced the wall. `ground`, `rise`, `break_column` per column, and `face_away` once, finished it.
 
+## Plan C measurements before the routines (2026-12-04 night)
+
+Console, fixed inputs, no model calls (`fixtures/pokopia/c/m.py`, every step's two pictures kept under `fixtures/pokopia/lab/steps/`). About 330 `ZL` steps. Three blocks of 草原的草皮 were placed and taken back; the bag read 99 before and after, its 23 cells on page 4 were compared one by one with the first picture, three 原味沙拉 were eaten.
+
+| Asked | Measured | Verdict |
+| --- | --- | --- |
+| A turn in place keeps the character in its cell (under 0.5 cell off the middle), and the next step ends within 0.15 cell of a cell's middle; four directions, both forms | Quarter turns (60 ms push): slide 0.26 to 0.40 cell (human), 0.24 to 0.44 (Magnet Rise); after the next steps 0.01 to 0.12 cell off (human), 0.00 to 0.09 (Magnet Rise). A half turn does not finish in 60 ms (it ended 90 or 135 degrees short) and slid 0.51 and 0.54 | passes for quarter turns; a half turn is done as two quarter turns |
+| A blocked step reads under 0.3 cell, a normal one 0.85 to 1.2, nothing between; beside blocks the match is at least half as sure as on open ground | Against a placed block 0.03 to 0.14; against raised terrain 0.23 to 0.27 on the first try, then 0.00 to 0.09. Normal steps 0.85 to 1.09 (beside the blocks 0.98 to 1.04). Sureness beside blocks 0.43 to 0.77, open ground 0.07 to 0.98 | passes, with the two exceptions below |
+| 32 steps, each 0.85 to 1.2, back at the start within 0.25 cell | 0.87 to 1.08; ended (-0.06, 0.00) from the start picture. Two earlier loops ran into terrain (see below) | passes on the third route |
+| Walk back to the origin: under 0.25 cell three times, a walk one step short reads 0.75 to 1.25; again with three blocks nearby | Without blocks 0.04, 0.13, 0.03 and 1.13; with blocks 0.01, 0.04, 0.04 and 1.02 | passes |
+| Magnet Rise: squared within 6 rounds to 0.7 degrees, three times; the character found in 10 day and 10 night top-down pictures, within 30 px | From -27.6, about 45 and +19.4 degrees: 3, 5 and 3 readings. Found in 36 + 75 human and 11 + 14 Magnet Rise pictures (day + night), every sampled one inside the 30 px circle | passes at ground level |
+| Bag label: the same name alike in columns 1, 5, 10 and its own, day and night; six names all unlike, with a gap | 草原的草皮 in columns 1, 4, 5, 10 and three daylight pictures: 0.996 to 1.000. Ten names, 45 pairs: at most 0.351 (草原的草皮 against 山岳的草皮). Sweeping the page with an empty hand and closing with B left the hand empty and the bag unchanged | passes |
+
+What the numbers rest on, and what they do not cover:
+
+- **The head is not the cell.** What stands above the ground is drawn further from the middle of the screen. Dividing the character's move on screen by 1.14 (human, the hair) or 1.10 (Magnet Rise) before subtracting the ground's move took the spread of a step from 5.4 px to 2.2 px and removed errors of up to 0.17 cell in comparisons against a reference picture. `position.HEAD`.
+- **An item in the human form's hand hides half the hair** (it is carried over the head) and moves the reading 0.24 cell south. Two pictures compared must both have, or both lack, an item in hand.
+- **Risen in Magnet Rise the form looks different from above** (a white dome) and was not found. Measure at ground level.
+- **The camera stays where the last step left it**, so the character sits up to 140 px off the middle. Coming back to a cell by the same last step as when its reference picture was taken gives the same screen position; the origin check does that.
+- **Exception 1: one step that did happen read 0.04** with a sureness of -0.04 (on open ground, cause not found, not reproduced in six passes over the same cell). A blocked step reads as low but with a sureness of 0.68 or more, because the picture barely changes. So a low reading counts as blocked only when the match is sure; otherwise the position is unknown and the routine must stop.
+- **Exception 2: the step after a blocked one** reads 1.25 to 1.29 (or its neighbour 0.79): the character had moved 0.23 to 0.27 cell into the obstacle and the next step takes it back to a cell's middle. The slide of a turn does the same. The routines keep the offset from the middle and expect the next step to cancel it.
+- **A step is not always free:** this ground ends 7 cells east and 5 or 6 cells north of where the walks began, and the two first loops stopped being loops there. The readings added up to where the character really was both times.
+- **The right stick below about 0.5 does not turn the camera;** at 0.55 to 0.6 it turns at half speed (about 50 degrees a second, 30 ms for 1.7 degrees), at 1.0 about 110. At full deflection the shortest push already turns 2 to 4 degrees, which made the first squaring loop swing between +2 and -2. Small angles are corrected at 0.6.
+- **Opening the bag with an item in hand puts the item back**: after B the hand is empty. Opened that way, the cursor starts on that item, so it can be taken again.
+- **Swapping two bag cells:** X lifts the stack, X on another cell swaps (the other stack is now lifted), Y on the emptied cell puts all of it down (A puts down one). No label is shown while a stack is lifted.
+- **There are two stacks of 草原的草皮** on page 4 (row 1, columns 4 and 5); a name does not identify a cell.
+- `break_column` needs the mid view; called under the top-down camera it finds no outline.
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.

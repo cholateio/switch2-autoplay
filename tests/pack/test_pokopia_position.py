@@ -100,22 +100,26 @@ def test_a_patch_of_the_colour_far_from_the_middle_is_not_the_character():
     assert position.character(picture, "magnet") is None
 
 
+@pytest.mark.parametrize("form", ["human", "magnet"])
 @pytest.mark.parametrize(
-    ("ground_px", "char_px", "want"),
+    ("ground_px", "cell_px", "want"),
     [((-70, 0), (47, 0), (1.0, 0.0)), ((0, 70), (0, -47), (0.0, 1.0))],
 )
 def test_moved_counts_cells_when_the_camera_follows_only_part_of_the_way(
-    ground_px, char_px, want
+    form, ground_px, cell_px, want
 ):
     world = ground()
-    before = with_character(frame(world), 960, 540, "human")
+    # The character stands above the ground, so it moves further on screen
+    # than its cell does.
+    head = position.HEAD[form]
+    before = with_character(frame(world), 960, 540, form)
     after = with_character(
         frame(world, 500 - ground_px[0], 900 - ground_px[1]),
-        960 + char_px[0],
-        540 + char_px[1],
-        "human",
+        960 + round(cell_px[0] * head),
+        540 + round(cell_px[1] * head),
+        form,
     )
-    east, north, sure = position.moved(before, after, "human")
+    east, north, sure = position.moved(before, after, form)
     assert abs(east - want[0]) < 0.05 and abs(north - want[1]) < 0.05
     assert sure > 0.2
 
