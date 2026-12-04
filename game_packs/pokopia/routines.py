@@ -675,6 +675,10 @@ def break_wall(hands, width, layers):
     return f"wall taken down: {width * layers} blocks"
 
 
+class _Blocked(RoutineStopped):
+    """A step that met something: the character is still on its cell."""
+
+
 class _Place:
     """Where the character is, in cells from the origin (x east, y north),
     since `mark_origin`. Kept in memory only: a stopped run starts over."""
@@ -811,7 +815,7 @@ def _step(hands, direction: str, form: str, step: str, loose: bool = False) -> N
         return
     if max(abs(east), abs(north)) < BLOCKED and sure >= BLOCKED_SURE:
         _place.off = [_place.off[0] + east, _place.off[1] + north]
-        raise RoutineStopped(
+        raise _Blocked(
             f"blocked: the step {direction} moved {along:.2f} cell. Still on "
             f"({_place.x}, {_place.y})",
             step=step,
@@ -990,17 +994,34 @@ def _front(frame, form: str) -> str | None:
 
 
 def _recentre(hands, form: str) -> None:
+    """Back onto the middle of the cell: one step away and one back, first
+    behind the character, then to either side. A turn slides the character
+    up to 0.44 cell; left there, a block placed in front pushed it back out
+    by an amount nothing here measures (seen 2026-12-05), and a second turn
+    the same way would leave the cell."""
     turned = "nesw"
-    behind = turned[(turned.index(_place.facing) + 2) % 4]
-    back = turned[(turned.index(behind) + 2) % 4]
-    _step(hands, behind, form, "recentre")
-    _step(hands, back, form, "recentre back")
+    here = turned.index(_place.facing)
+    for away in (
+        turned[(here + 2) % 4],
+        turned[(here + 1) % 4],
+        turned[(here + 3) % 4],
+    ):
+        try:
+            _step(hands, away, form, f"recentre {away}")
+        except _Blocked:
+            continue
+        _step(hands, turned[(turned.index(away) + 2) % 4], form, "recentre back")
+        return
+    raise RoutineStopped(
+        "no free cell behind or beside the character to step into and back; "
+        f"it stands {_where()}",
+        step="recentre",
+    )
 
 
 def _quarter(hands, direction: str, form: str) -> None:
     dx, dy = DIRECTIONS[direction]
-    if _place.off[0] * dx + _place.off[1] * dy > 0.05:
-        # Another slide the same way would leave the cell.
+    if max(abs(_place.off[0]), abs(_place.off[1])) > 0.05:
         _recentre(hands, form)
     before = _rest(hands)
     hands.stick("L", float(dx), float(dy), TURN_MS)
@@ -1033,9 +1054,11 @@ def _quarter(hands, direction: str, form: str) -> None:
 @routine(
     "Turn the character to face n, e, s or w of the grid, staying on its "
     "cell. A block is placed in, and Y breaks, the cell in front. A half turn "
-    "is made as two quarter turns. The turn slides the character a little "
-    "inside its cell; the next step puts it back. In Magnet Rise the game's "
-    "dashed target square is read afterwards to confirm the side.",
+    "is made as two quarter turns. The turn slides the character inside its "
+    "cell, so it then steps one cell away (behind it, or to a side) and back "
+    "to stand on the middle again: one of those cells must be free. In "
+    "Magnet Rise the game's dashed target square is read afterwards to "
+    "confirm the side.",
     direction=Param(str, choices=("n", "e", "s", "w")),
 )
 def face(hands, direction):
@@ -1047,6 +1070,7 @@ def face(hands, direction):
         _quarter(hands, turned[(turned.index(_place.facing) + 1) % 4], form)
     if apart:
         _quarter(hands, direction, form)
+        _recentre(hands, form)
     seen = _front(_rest(hands), form)
     if seen is not None and seen != direction:
         raise RoutineStopped(

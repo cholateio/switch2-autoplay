@@ -20,6 +20,10 @@ COLOURS = {
     "magnet": ((95, 40, 180), (130, 200, 255)),
 }
 SMALLEST = 600
+# The Magnet Rise form is pale (mean saturation 52 to 96 over its patch); the
+# highlights of a blue stone tile beside it pass the range above but are
+# deeper (122 to 147) and were taken for it once.
+PALEST = {"human": 255, "magnet": 110}
 # What stands above the ground is drawn further from the middle of the screen
 # than the cell under it. For every px the cell moved, the human form's hair
 # moved 1.14 px (28 steps) and the Magnet Rise form 1.10 px (16 positions
@@ -42,42 +46,49 @@ def _fold(lines: np.ndarray) -> tuple[float, int]:
 def tilt(top: np.ndarray) -> tuple[float, int] | None:
     """How far the grid is turned on screen, in degrees within (-45, 45], and
     how many straight edges said so; 0 is square, positive is edges falling
-    to the right. Block edges are used when there are at least four; otherwise
-    the border between grass and other ground. None without any edge."""
+    to the right. The edges are those of blocks and the border between grass
+    and other ground, taken together: either kind alone came out as one or
+    two edges on some pictures and none on the next. None without any edge."""
     x, y, w, h = EDGES
     area = top[y : y + h, x : x + w]
     grey = cv2.GaussianBlur(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-    lines = cv2.HoughLinesP(
+    sharp = cv2.HoughLinesP(
         cv2.Canny(grey, 40, 120), 1, np.pi / 720, 60, minLineLength=100, maxLineGap=10
     )
-    if lines is not None and len(lines) >= 4:
-        return _fold(lines)
     hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
     grass = cv2.inRange(hsv, np.array((35, 40, 40)), np.array((90, 255, 255)))
     # The border is wavy at the scale of a few pixels; only its run matters.
     kernel = np.ones((25, 25), np.uint8)
     grass = cv2.morphologyEx(grass, cv2.MORPH_OPEN, kernel)
     grass = cv2.morphologyEx(grass, cv2.MORPH_CLOSE, kernel)
-    lines = cv2.HoughLinesP(
-        cv2.Canny(grass, 50, 150), 1, np.pi / 360, 50, minLineLength=110, maxLineGap=25
+    border = cv2.HoughLinesP(
+        cv2.Canny(grass, 50, 150), 1, np.pi / 360, 40, minLineLength=80, maxLineGap=25
     )
-    if lines is None:
+    found = [lines.reshape(-1, 4) for lines in (sharp, border) if lines is not None]
+    if not found:
         return None
-    return _fold(lines)
+    return _fold(np.concatenate(found))
 
 
 def character(top: np.ndarray, form: str) -> tuple[float, float] | None:
     """Where the character is on screen (x, y): the middle of the largest
-    patch of its colour near the centre. `form` is human or magnet."""
+    patch of its colour near the centre. `form` is human or magnet. A block
+    of the same colour next to the character can still be taken for it."""
     low, high = COLOURS[form]
     x, y, w, h = NEAR
     hsv = cv2.cvtColor(top[y : y + h, x : x + w], cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, np.array(low), np.array(high))
-    count, _, stats, centres = cv2.connectedComponentsWithStats(mask)
-    if count < 2:
-        return None
-    best = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    if stats[best, cv2.CC_STAT_AREA] < SMALLEST:
+    count, labels, stats, centres = cv2.connectedComponentsWithStats(mask)
+    best = None
+    for i in range(1, count):
+        area = stats[i, cv2.CC_STAT_AREA]
+        if area < SMALLEST or (
+            best is not None and area <= stats[best, cv2.CC_STAT_AREA]
+        ):
+            continue
+        if hsv[..., 1][labels == i].mean() <= PALEST[form]:
+            best = i
+    if best is None:
         return None
     return float(centres[best][0]) + x, float(centres[best][1]) + y
 

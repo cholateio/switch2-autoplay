@@ -98,6 +98,13 @@ def test_no_character_gives_none():
     assert position.character(picture, "magnet") is None
 
 
+def test_a_deeper_blue_block_beside_the_magnet_form_is_not_the_character():
+    picture = with_character(frame(ground()), 1040, 520, "magnet")
+    cv2.rectangle(picture, (880, 400), (997, 517), (230, 120, 100), -1)
+    x, y = position.character(picture, "magnet")
+    assert abs(x - 1040) < 3 and abs(y - 520) < 3
+
+
 def test_a_patch_of_the_colour_far_from_the_middle_is_not_the_character():
     picture = with_character(frame(ground()), 1800, 100, "magnet")
     assert position.character(picture, "magnet") is None
