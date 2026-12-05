@@ -4,9 +4,15 @@ changes the world is checked on the picture, and a routine that cannot
 confirm a step stops and says where."""
 
 import importlib.util
+import json
+import os
+import re
+import sys
+import time
 from pathlib import Path
 
 from autoplay.core.pack.guard import UnexpectedPicture
+from autoplay.core.pack.loader import PackError
 from autoplay.core.pack.routines import Param, RoutineStopped, routine
 
 _spec = importlib.util.spec_from_file_location(
@@ -14,12 +20,48 @@ _spec = importlib.util.spec_from_file_location(
 )
 checks = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(checks)
+_spec = importlib.util.spec_from_file_location(
+    "pokopia_position", Path(__file__).with_name("position.py")
+)
+position = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(position)
+_spec = importlib.util.spec_from_file_location(
+    "pokopia_build", Path(__file__).with_name("build.py")
+)
+plans = importlib.util.module_from_spec(_spec)
+# Dataclasses look their module up in sys.modules while it is executed.
+sys.modules[_spec.name] = plans
+_spec.loader.exec_module(plans)
+_spec = importlib.util.spec_from_file_location(
+    "pokopia_blueprint", Path(__file__).with_name("blueprint.py")
+)
+blueprints = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = blueprints
+_spec.loader.exec_module(blueprints)
 
 PITCH = {"build": 350, "mid": 650, "level": 1000}
 YAW_MS = 950
 STEP_MS = 200
 TURN_MS = 60
 RISE_MS = 300
+# One ZL step of this length is one cell (about 330 steps, 2026-12-04).
+CELL_MS = 150
+DIRECTIONS = {"e": (1, 0), "w": (-1, 0), "n": (0, 1), "s": (0, -1)}
+# A step that went through read 0.85 to 1.09 cell along its way and at most
+# 0.16 off what was expected across it, with 0.45 to 1.0 of the ground
+# patches agreeing; one that was blocked read 0.00 to 0.27 (86 steps replayed
+# through position.moved, about 330 on the console, 2026-12-04).
+STEP_OFF = 0.2
+BLOCKED = 0.3
+BLOCKED_SURE = 0.3
+UNSURE = 0.15
+# A quarter turn slid the character 0.24 to 0.44 cell; a half turn does not
+# finish in one push and slid 0.51 and 0.54, which is out of the cell.
+SLIDE = (0.1, 0.5)
+# Walking back to the origin read 0.01 to 0.13 cell; one step short, 1.02 and 1.13.
+ORIGIN_OFF = 0.25
+SQUARE = 0.7
+SQUARE_ROUNDS = 6
 # Scores of the white lettering: the same prompt 0.99 to 1.0, another one at most 0.67.
 SEEN = 0.85
 STANDING = 130
@@ -29,9 +71,15 @@ LOW = 60
 # changed 0.07 to 0.19 of it (11 steps, two pitches); hovering in place 0.01.
 HEIGHT_ROI = (560, 140, 800, 800)
 RISEN = 0.04
+FAINT, CALM, FAINT_RISEN = 15, 0.05, 0.1
 CONFIRM_ROI = (380, 880, 760, 120)
 NOTE_PP_ROI = (700, 440, 540, 240)
 BERRY_ROI = (438, 195, 90, 90)
+
+
+def _top(hands) -> None:
+    hands.stick("R", 0.0, -1.0, 1500)
+    hands.wait(500)
 
 
 def _pitch(hands, value: int) -> None:
@@ -56,14 +104,18 @@ def _prompt(hands, frame, name: str) -> bool:
 
 
 @routine(
-    "Set the camera to a fixed view. build: steep, for work on the ground. mid: "
-    "for walls up to 4 layers and for breaking. level: for anything higher. "
-    "side: turn the camera 90 degrees to the right, pitch unchanged, to see "
-    "what the character hides. back: undo `side`.",
-    name=Param(str, choices=("build", "mid", "level", "side", "back")),
+    "Set the camera to a fixed view. top: straight down, the map view; the "
+    "grid is level on screen. build: steep, for work on the ground. mid: for "
+    "walls up to 4 layers and for breaking. level: for anything higher. side: "
+    "turn the camera 90 degrees to the right, pitch unchanged, to see what the "
+    "character hides. back: undo `side` (do it before walk_to: a step goes "
+    "where the camera says east is).",
+    name=Param(str, choices=("top", "build", "mid", "level", "side", "back")),
 )
 def view(hands, name):
-    if name == "side":
+    if name == "top":
+        _top(hands)
+    elif name == "side":
         hands.stick("R", 1.0, 0.0, YAW_MS)
     elif name == "back":
         hands.stick("R", -1.0, 0.0, YAW_MS)
@@ -461,11 +513,24 @@ def _ascend(hands, steps: int) -> None:
     for step in range(1, steps + 1):
         _in_placing(hands, f"rise {step}")
         before = _still(hands)
+        hands.wait(250)
+        calm = checks.changed_fraction(before, hands.frame(), HEIGHT_ROI, FAINT)
         hands.press("B", RISE_MS)
         hands.wait(400)
-        change = checks.changed_fraction(before, hands.frame(), HEIGHT_ROI)
-        hands.log(routine="rise", step=step, change=round(change, 3))
-        if change < RISEN:
+        after = hands.frame()
+        change = checks.changed_fraction(before, after, HEIGHT_ROI)
+        faint = checks.changed_fraction(before, after, HEIGHT_ROI, FAINT)
+        hands.log(
+            routine="rise",
+            step=step,
+            change=round(change, 3),
+            faint=round(faint, 3),
+            calm=round(calm, 3),
+        )
+        # By night a rise changes little strongly (0.009 and 0.037 were read)
+        # but much faintly, 0.23 to 0.45 against 0.02 while hovering. The
+        # faint reading counts only when hovering just before was calm on it.
+        if change < RISEN and not (calm < CALM and faint >= FAINT_RISEN):
             raise RoutineStopped(
                 f"the picture did not move when rising (change {change:.3f}); "
                 f"{step - 1} steps risen. The height is not what was asked for",
@@ -642,6 +707,511 @@ def break_wall(hands, width, layers):
     return f"wall taken down: {width * layers} blocks"
 
 
+class _Blocked(RoutineStopped):
+    """A step that met something: the character is still on its cell."""
+
+
+class _Place:
+    """Where the character is, in cells from the origin (x east, y north),
+    since `mark_origin`. Kept in memory only: a stopped run starts over."""
+
+    def __init__(self) -> None:
+        self.origin = None
+        self.x = self.y = 0
+        # How far the character stands from the middle of its cell.
+        self.off = [0.0, 0.0]
+        self.facing = "n"
+        self.last = "nothing measured yet"
+
+
+_place = _Place()
+# The origin picture the active build log belongs to. An origin marked by
+# anything else since is not the build's and is replaced from the log.
+_site = {"origin": None}
+
+
+def _form(hands, step: str) -> str:
+    context = hands.context()
+    if context == "placing":
+        return "magnet"
+    if context == "explore":
+        return "human"
+    raise RoutineStopped(f"needs explore or Magnet Rise, not {context}", step=step)
+
+
+def _rest(hands):
+    """A top-down picture taken once the camera has stopped following."""
+    last = hands.frame()
+    for _ in range(10):
+        hands.wait(250)
+        now = hands.frame()
+        if checks.changed_fraction(last, now, position.GROUND) < 0.004:
+            return now
+        last = now
+    return last
+
+
+def _square(hands) -> tuple[float, int, int]:
+    _top(hands)
+    angle, edges = 0.0, 0
+    for reading in range(1, SQUARE_ROUNDS + 1):
+        got = position.tilt(_rest(hands))
+        if got is None or got[1] < 2:
+            # One edge can be a shadow; a second look after the picture settles.
+            hands.wait(500)
+            got = position.tilt(_rest(hands))
+        if got is None or got[1] < 2:
+            raise RoutineStopped(
+                "too few straight edges in the top-down picture to square the "
+                "camera; stand where a block or the border of the grass shows",
+                step=f"reading {reading}",
+            )
+        angle, edges = got
+        hands.log(routine="square", reading=reading, tilt=round(angle, 1), edges=edges)
+        if abs(angle) < SQUARE:
+            return angle, edges, reading
+        # A positive tilt needs a push to x=+1. Full deflection turns about
+        # 110 degrees a second and cannot do less than 2 to 4 degrees; 0.6
+        # turns about half as fast.
+        sign = 1.0 if angle > 0 else -1.0
+        if abs(angle) > 6:
+            hands.stick("R", sign, 0.0, int(min(400, abs(angle) * 9)))
+        else:
+            hands.stick("R", 0.6 * sign, 0.0, int(max(16, abs(angle) * 18)))
+        hands.wait(400)
+    raise RoutineStopped(
+        f"the camera is still {angle:+.1f} degrees off after {SQUARE_ROUNDS} "
+        f"readings ({edges} edges)",
+        step=f"reading {SQUARE_ROUNDS}",
+    )
+
+
+@routine(
+    "Turn the camera until the grid is level on screen, under the top-down "
+    "view. Reads the straight edges of blocks, or the border of the grass. "
+    "Call it when a row of blocks looks tilted, and after `view side`/`back` "
+    "or break_column. Leaves the top-down view on."
+)
+def square(hands):
+    _form(hands, "start")
+    angle, edges, readings = _square(hands)
+    return (
+        f"camera square: {angle:+.1f} degrees from {edges} edges, {readings} readings"
+    )
+
+
+def _measure(hands, before, form: str, step: str):
+    got = position.moved(before, _rest(hands), form)
+    if got is None or got[2] < UNSURE:
+        # A picture caught mid-effect does not match; look once more.
+        hands.wait(600)
+        got = position.moved(before, _rest(hands), form)
+    if got is None:
+        raise RoutineStopped(
+            "the character was not found in the top-down picture; the position "
+            f"is unknown from here ({_where()})",
+            step=step,
+        )
+    if got[2] < UNSURE:
+        raise RoutineStopped(
+            f"the ground before and after does not match (match {got[2]:.2f}), so "
+            "the move cannot be measured; the position is no longer known for "
+            f"sure. The program still says {_where()}. Call check_position, or "
+            "mark_origin again",
+            step=step,
+        )
+    return got
+
+
+def _step(hands, direction: str, form: str, step: str, loose: bool = False) -> None:
+    """One ZL step, measured. On return the character is on the next cell's
+    middle and `_place` says so; otherwise RoutineStopped, with `_place` left
+    at what is known."""
+    dx, dy = DIRECTIONS[direction]
+    before = _rest(hands)
+    hands.combo("ZL", CELL_MS, stick=("L", float(dx), float(dy)))
+    hands.wait(300)
+    east, north, sure = _measure(hands, before, form, step)
+    want = (dx - _place.off[0], dy - _place.off[1])
+    along = east * dx + north * dy
+    _place.last = (
+        f"step {direction} read ({east:+.2f}, {north:+.2f}) cells, match {sure:.2f}"
+    )
+    hands.log(
+        routine="walk",
+        step=step,
+        direction=direction,
+        east=round(east, 2),
+        north=round(north, 2),
+        sure=round(sure, 2),
+        cell=[_place.x, _place.y],
+    )
+    if loose or (abs(east - want[0]) <= STEP_OFF and abs(north - want[1]) <= STEP_OFF):
+        if loose and not 0.5 <= along <= 1.6:
+            raise RoutineStopped(
+                f"the step {direction} read {along:.2f} cell; that cell may be taken",
+                step=step,
+            )
+        _place.x, _place.y, _place.off = _place.x + dx, _place.y + dy, [0.0, 0.0]
+        return
+    # Off the middle and away from what blocks it, the character first covers
+    # that distance (0.45 cell read once): blocked is ending inside its cell.
+    ended = (_place.off[0] + east) * dx + (_place.off[1] + north) * dy
+    across = abs(east * dy) + abs(north * dx)
+    if ended < BLOCKED and across <= STEP_OFF and sure >= BLOCKED_SURE:
+        _place.off = [_place.off[0] + east, _place.off[1] + north]
+        raise _Blocked(
+            f"blocked: the step {direction} moved {along:.2f} cell. Still on "
+            f"({_place.x}, {_place.y})",
+            step=step,
+        )
+    raise RoutineStopped(
+        f"the step {direction} read ({east:+.2f}, {north:+.2f}) cells with a match "
+        f"of {sure:.2f}, where ({want[0]:+.2f}, {want[1]:+.2f}) was expected. The "
+        f"position is no longer known for sure: the program still says "
+        f"({_place.x}, {_place.y}). Call check_position, or mark_origin again",
+        step=step,
+    )
+
+
+def _empty_hand(hands, form: str) -> None:
+    """An item carried over the head hides half of the hair and moves the
+    reading 0.24 cell: pictures that are compared are taken empty-handed."""
+    if _in_hand(hands, hands.frame()) is None:
+        return
+    if form == "human":
+        hands.press("R")
+        hands.wait(700)
+    else:
+        # Opening the bag puts the item back.
+        _open_bag(hands)
+        hands.press("B")
+        hands.wait(900)
+    if _in_hand(hands, hands.frame()) is not None:
+        raise RoutineStopped("the item in hand was not put away", step="empty the hand")
+
+
+def _ready(hands, step: str) -> str:
+    """The form, at ground level under the top-down camera."""
+    form = _form(hands, step)
+    if form == "magnet":
+        # Risen, the form looks different from above and is not found.
+        _descend(hands)
+    _top(hands)
+    # A step goes where the camera says east is: more than a few degrees off
+    # and its reading no longer fits a cell.
+    got = position.tilt(_rest(hands))
+    if got is not None and got[1] >= 2 and abs(got[0]) > 3:
+        _square(hands)
+    return form
+
+
+def _need_origin(step: str) -> None:
+    if _place.origin is None:
+        raise RoutineStopped("no origin yet: call mark_origin first", step=step)
+
+
+def _where() -> str:
+    return (
+        f"cell ({_place.x}, {_place.y}), facing {_place.facing}, "
+        f"{abs(_place.off[0]) + abs(_place.off[1]):.2f} cell off its middle"
+    )
+
+
+@routine(
+    "Make the cell the character stands on the origin (0, 0) of a grid: x "
+    "grows to the east (screen right under the top-down view), y to the north "
+    "(screen up). Squares the camera, puts away what is in hand, turns the "
+    "character north and steps one cell west and back to settle on the cell's "
+    "middle (the cell to the west must be free). Call it once on open ground "
+    "before walk_to; the position is forgotten when the run ends."
+)
+def mark_origin(hands):
+    form = _ready(hands, "start")
+    _empty_hand(hands, form)
+    _square(hands)
+    _place.origin, _place.off = None, [0.0, 0.0]
+    # Two pushes: one turns the character a quarter turn at most.
+    for step, direction in (("settle west", "w"), ("settle east", "e")):
+        hands.stick("L", 0.0, 1.0, TURN_MS)
+        hands.wait(400)
+        _step(hands, direction, form, step, loose=True)
+    _place.origin = _rest(hands)
+    _place.x = _place.y = 0
+    _place.off, _place.facing = [0.0, 0.0], "n"
+    return "origin marked at (0, 0), facing n; x is east, y is north"
+
+
+def _walk(hands, x: int, y: int, first: str, form: str) -> int:
+    legs = [("x", x - _place.x), ("y", y - _place.y)]
+    if first == "y":
+        legs.reverse()
+    taken = 0
+    for axis, cells in legs:
+        direction = {"x": "ew", "y": "ns"}[axis][0 if cells > 0 else 1]
+        for _ in range(abs(cells)):
+            taken += 1
+            _step(hands, direction, form, f"step {taken}")
+    return taken
+
+
+@routine(
+    "Walk to cell (x, y) of the grid set by mark_origin, one measured cell at "
+    "a time: first along `first` (x or y), then along the other axis. It does "
+    "not go around anything: choose `first` so that the way is free, or walk "
+    "in two calls. Every step is measured on the top-down picture; a step "
+    "that is blocked or reads wrong stops it, and it says which cell it is "
+    "on. The character keeps facing the same way. In Magnet Rise it descends "
+    "to the ground first. Leaves the top-down view on.",
+    x=Param(int, -20, 20),
+    y=Param(int, -20, 20),
+    first=Param(str, choices=("x", "y")),
+)
+def walk_to(hands, x, y, first):
+    _need_origin("start")
+    form = _ready(hands, "start")
+    taken = _walk(hands, x, y, first, form)
+    return f"on ({_place.x}, {_place.y}) after {taken} steps, facing {_place.facing}"
+
+
+@routine(
+    "Say which cell the program has the character on, which way it faces and "
+    "what the last measurement read. Sends nothing."
+)
+def where(hands):
+    _need_origin("start")
+    return f"{_where()}; {_place.last}"
+
+
+@routine(
+    "Check the position against the picture taken by mark_origin: walks back "
+    "to (0, 0) along x then y (through (-1, 0), which must be free), puts "
+    "away what is in hand, and compares. Stops when the character is more "
+    "than a quarter cell from where the origin was, saying how far."
+)
+def check_position(hands):
+    _need_origin("start")
+    form = _ready(hands, "start")
+    _empty_hand(hands, form)
+    # The same last step as when the origin picture was taken: the camera
+    # then leaves the character at the same place on screen.
+    _walk(hands, -1, 0, "x", form)
+    _step(hands, "e", form, "last step")
+    got = position.moved(_place.origin, _rest(hands), form)
+    if got is None or got[2] < UNSURE:
+        raise RoutineStopped(
+            "the picture does not match the origin's any more (more than about "
+            "3 cells away, or the ground has changed)",
+            step="compare",
+        )
+    east, north, sure = got
+    hands.log(
+        routine="check_position",
+        east=round(east, 2),
+        north=round(north, 2),
+        sure=round(sure, 2),
+    )
+    _place.last = (
+        f"origin check read ({east:+.2f}, {north:+.2f}) cells, match {sure:.2f}"
+    )
+    if max(abs(east), abs(north)) >= ORIGIN_OFF:
+        raise RoutineStopped(
+            f"the character is ({east:+.2f}, {north:+.2f}) cells from the origin "
+            "while the program has it on (0, 0): the grid has slipped. Take "
+            "down what was built on it and mark_origin again",
+            step="compare",
+        )
+    return f"position confirmed: ({east:+.2f}, {north:+.2f}) cell from the origin"
+
+
+def _front(frame, form: str) -> str | None:
+    """Magnet Rise only: the side the game's dashed target square is on."""
+    box, at = checks.outline(frame), position.character(frame, form)
+    if form != "magnet" or box is None or at is None:
+        return None
+    east = (box[0] + box[2] / 2 - at[0]) / position.CELL
+    north = -(box[1] + box[3] / 2 - at[1]) / position.CELL
+    if max(abs(east), abs(north)) < 0.3:
+        return None
+    if abs(east) > abs(north):
+        return "e" if east > 0 else "w"
+    return "n" if north > 0 else "s"
+
+
+def _recentre(hands, form: str) -> None:
+    """Back onto the middle of the cell: one step away and one back, first
+    behind the character, then to either side. A turn slides the character
+    up to 0.44 cell; left there, a block placed in front pushed it back out
+    by an amount nothing here measures (seen 2026-12-05), and a second turn
+    the same way would leave the cell."""
+    turned = "nesw"
+    here = turned.index(_place.facing)
+    for away in (
+        turned[(here + 2) % 4],
+        turned[(here + 1) % 4],
+        turned[(here + 3) % 4],
+    ):
+        try:
+            _step(hands, away, form, f"recentre {away}")
+        except _Blocked:
+            continue
+        _step(hands, turned[(turned.index(away) + 2) % 4], form, "recentre back")
+        return
+    raise RoutineStopped(
+        "no free cell behind or beside the character to step into and back; "
+        f"it stands {_where()}",
+        step="recentre",
+    )
+
+
+def _quarter(hands, direction: str, form: str) -> None:
+    dx, dy = DIRECTIONS[direction]
+    if max(abs(_place.off[0]), abs(_place.off[1])) > 0.05:
+        _recentre(hands, form)
+    before = _rest(hands)
+    hands.stick("L", float(dx), float(dy), TURN_MS)
+    hands.wait(400)
+    east, north, sure = _measure(hands, before, form, f"turn {direction}")
+    along, across = east * dx + north * dy, abs(east * dy) + abs(north * dx)
+    _place.last = (
+        f"turn {direction} slid ({east:+.2f}, {north:+.2f}) cells, match {sure:.2f}"
+    )
+    hands.log(
+        routine="face", direction=direction, east=round(east, 2), north=round(north, 2)
+    )
+    _place.off = [_place.off[0] + east, _place.off[1] + north]
+    if max(abs(_place.off[0]), abs(_place.off[1])) >= SLIDE[1] or across > 0.2:
+        raise RoutineStopped(
+            f"the turn moved the character ({east:+.2f}, {north:+.2f}) cells, out "
+            "of its cell or sideways: the position is no longer known for sure. "
+            "Call check_position, or mark_origin again",
+            step=f"turn {direction}",
+        )
+    if along < SLIDE[0]:
+        raise RoutineStopped(
+            f"the push {direction} did not move the character ({along:+.2f} cell): "
+            "something is in the way, and whether it turned is not known",
+            step=f"turn {direction}",
+        )
+    _place.facing = direction
+
+
+@routine(
+    "Turn the character to face n, e, s or w of the grid, staying on its "
+    "cell. A block is placed in, and Y breaks, the cell in front. A half turn "
+    "is made as two quarter turns. The turn slides the character inside its "
+    "cell, so it then steps one cell away (behind it, or to a side) and back "
+    "to stand on the middle again: one of those cells must be free. It puts "
+    "away what is in hand before it turns: take the item afterwards. In "
+    "Magnet Rise the game's dashed target square is read afterwards to "
+    "confirm the side.",
+    direction=Param(str, choices=("n", "e", "s", "w")),
+)
+def face(hands, direction):
+    _need_origin("start")
+    form = _ready(hands, "start")
+    turned = "nesw"
+    apart = (turned.index(direction) - turned.index(_place.facing)) % 4
+    if apart:
+        # Carried over the head, an item hides a different part of the hair
+        # after the turn, and the slide read (+0.07, +0.24) for a turn west.
+        _empty_hand(hands, form)
+    if apart == 2:
+        _quarter(hands, turned[(turned.index(_place.facing) + 1) % 4], form)
+    if apart:
+        _quarter(hands, direction, form)
+        _recentre(hands, form)
+    seen = _front(_rest(hands), form)
+    if seen is not None and seen != direction:
+        raise RoutineStopped(
+            f"the target square is to the {seen}, not the {direction}",
+            step="confirm",
+        )
+    confirmed = "seen on the target square" if seen else "not confirmed on the picture"
+    return f"facing {direction} on ({_place.x}, {_place.y}); {confirmed}"
+
+
+def _label(hands, item: str):
+    try:
+        wanted = hands.template(f"bag/{item.encode().hex()}.png")
+    except PackError:
+        raise RoutineStopped(
+            f"no label picture for {item}: cut one first "
+            "(fixtures/pokopia/cut_templates.py label)",
+            step="start",
+        ) from None
+    return (wanted.max(axis=2) > 127).astype("uint8")
+
+
+@routine(
+    "Take an item out of the bag by its name: opens the bag on `page`, moves "
+    "the cursor cell by cell and reads the name label until it matches, then "
+    "presses A. If the name is not on that page it closes the bag and, when "
+    "something was in hand before, takes that again. Needs a label picture of "
+    "the name (kept locally). Two stacks can carry one name: it takes the "
+    "first.",
+    item=Param(str),
+    page=Param(int, 1, 4),
+)
+def take(hands, item, page):
+    wanted = _label(hands, item)
+    held = None
+    if _in_hand(hands, hands.frame()) is not None:
+        # Opened with an item in hand, the bag starts on that item.
+        frame, held_page, held_cell = _bag_cell(hands, "open the bag")
+        held = (held_page, held_cell, checks.bag_label(frame))
+    for row in (1, 2, 3):
+        for column in range(1, 11):
+            try:
+                _goto(hands, page, row, column)
+            except RoutineStopped:
+                # The cursor does not enter an empty cell: the row ends here.
+                break
+            label = checks.bag_label(hands.frame())
+            if label is not None and checks.same_label(label, wanted):
+                _press_if(
+                    hands,
+                    "A",
+                    lambda frame: (
+                        (seen := checks.bag_label(frame)) is not None
+                        and checks.same_label(seen, wanted)
+                    ),
+                    "take",
+                    "the label under the cursor was no longer that name",
+                )
+                hands.wait(1000)
+                if hands.context() == "bag" or _in_hand(hands, hands.frame()) is None:
+                    raise RoutineStopped("the item was not taken out", step="take")
+                return f"{item} in hand, from page {page} row {row} column {column}"
+    if held is not None and held[2] is not None:
+        _goto(hands, held[0], *held[1])
+        again = checks.bag_label(hands.frame())
+        if again is not None and checks.same_label(again, held[2]):
+            _retake(hands, "take the old item again")
+            raise RoutineStopped(
+                f"{item} is not on page {page}; what was in hand is in hand again",
+                step="search",
+            )
+    for _ in range(3):
+        if hands.context() != "bag":
+            break
+        hands.press("B")
+        hands.wait(900)
+    raise RoutineStopped(
+        f"{item} is not on page {page}; the bag is closed, nothing is in hand",
+        step="search",
+    )
+
+
+@routine("Put away what is in hand, in either form. Nothing in hand: nothing happens.")
+def put_away(hands):
+    form = _form(hands, "start")
+    if _in_hand(hands, hands.frame()) is None:
+        return "nothing was in hand"
+    _empty_hand(hands, form)
+    return "put away"
+
+
 @routine(
     "Human form: eat 蘋野果 from the bag (page 1, first cell) until the game "
     "says PP is full, at most `most`. Reports how many times it ate.",
@@ -720,3 +1290,837 @@ def leave(hands):
             step="check",
         )
     return "; ".join(dict.fromkeys(done)) or "nothing to do"
+
+
+# --- Building from a blueprint and taking it down again -----------------------
+# Every number below was measured on the console on 2026-12-05
+# (docs/DEVELOPMENT.md, "Plan D measurements").
+
+GROUND = plans.GROUND
+_T, _G = "時尚石頭地磚", "草原的草皮"
+# (block, what is under it) pairs whose appearing shows in the top-down picture.
+SEEN_ON = {(_T, GROUND), (_G, _T), (_T, _G)}
+FACINGS = ("n", "e", "s", "w")
+REACH = 3
+PLACE_PITCH = {1: 650, 2: 650, 3: 1350}
+# Magnet Rise, from ground level: rises and pitch that target each layer of
+# the column in front. Layer 4 is aimed at only to see that it is empty.
+AIM = {1: (1, 350), 2: (2, 650), 3: (3, 650), 4: (4, 650)}
+# The camera turn (right stick x) under which those aims were measured.
+YAW = {"n": 1.0, "s": 1.0, "e": 0.0, "w": 0.0}
+LANDED_OFF = 0.5
+PUSH_SLIDE = 0.2
+STAND_SLIDE = 0.4
+OFF_CENTRE = 0.05
+PP_LOW = 0.3
+PP_ROI = (1570, 820, 310, 100)
+PP_FULL = 4640
+PP_FOOD = ("原味沙拉", 1)
+BLOCK_PAGES = (4, 3, 2, 1)
+ACTIVE = Path("runs") / "build" / "active"
+_NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+
+class _Log:
+    """The record of a build, one JSON line per event, each on disk before
+    the next input is sent: what is taken down is what this file names."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.path = folder / "log.jsonl"
+
+    def events(self) -> list[dict]:
+        if not self.path.is_file():
+            return []
+        lines = self.path.read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines if line.strip()]
+
+    def write(self, event: str, **fields) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        line = {"event": event, "at": [_place.x, _place.y], "facing": _place.facing}
+        line.update(fields)
+        with self.path.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(line, ensure_ascii=False) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
+
+    def picture(self, name: str, frame) -> str:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / name
+        checks.cv2.imwrite(str(path), frame)
+        return str(path)
+
+
+def _blueprint(name: str):
+    if not _NAME.fullmatch(name):
+        raise RoutineStopped(
+            "a blueprint is named by letters, digits, - and _ only", step="read"
+        )
+    for folder in (
+        Path(__file__).with_name("blueprints"),
+        Path("fixtures/pokopia/blueprints"),
+    ):
+        path = folder / f"{name}.yaml"
+        if path.is_file():
+            break
+    else:
+        raise RoutineStopped(f"no blueprint named {name}", step="read")
+    try:
+        parsed, errors = blueprints.parse(blueprints._read(path))
+    except ValueError as exc:
+        raise RoutineStopped(str(exc), step="read") from None
+    if errors:
+        raise RoutineStopped(
+            f"the blueprint has errors: {'; '.join(errors[:5])}", step="read"
+        )
+    return parsed
+
+
+def _heights(placed) -> dict:
+    found: dict = {}
+    for x, y, _ in placed:
+        found[(x, y)] = found.get((x, y), 0) + 1
+    return found
+
+
+def _go(hands, goal, heights, area, log, avoid=()) -> None:
+    """Walk to `goal` in the human form around what stands on the site, one
+    measured step at a time, each written down."""
+    way = plans.path((_place.x, _place.y), tuple(goal), heights, area, tuple(avoid))
+    if way is None:
+        raise RoutineStopped(
+            f"no free way from ({_place.x}, {_place.y}) to {tuple(goal)}", step="walk"
+        )
+    for number, direction in enumerate(way, 1):
+        try:
+            _step(hands, direction, "human", f"walk {number}")
+        except _Blocked:
+            # Seen once on 2026-12-05: a step onto open ground that did not
+            # move, and did the next time. A blocked step leaves the
+            # character on its cell, so it can be sent again.
+            log.write("blocked", toward=direction)
+            _step(hands, direction, "human", f"walk {number} again")
+        log.write("step")
+
+
+def _push(hands, direction: str) -> None:
+    """Turn toward a cell that holds a block: the block stops the slide that
+    `face` measures, so the push is only required not to move the character."""
+    dx, dy = DIRECTIONS[direction]
+    for push in (1, 2):
+        before = _rest(hands)
+        hands.stick("L", float(dx), float(dy), TURN_MS)
+        hands.wait(400)
+        east, north, _ = _measure(hands, before, "human", f"push {direction}")
+        hands.log(
+            routine="push",
+            direction=direction,
+            east=round(east, 2),
+            north=round(north, 2),
+        )
+        _place.off = [_place.off[0] + east, _place.off[1] + north]
+        if max(abs(east), abs(north)) > PUSH_SLIDE:
+            raise RoutineStopped(
+                f"the push {direction} moved the character ({east:+.2f}, {north:+.2f}) "
+                "cells: the cell in front does not hold the block it should",
+                step=f"push {push}",
+            )
+    _place.facing = direction
+
+
+def _turn(hands, direction: str, heights) -> None:
+    """Face `direction` in the human form, by quarter turns: a slide measured
+    toward open ground, a push toward a block."""
+    turned = "nesw"
+    apart = (turned.index(direction) - turned.index(_place.facing)) % 4
+    if not apart:
+        return
+    _empty_hand(hands, "human")
+    quarters = [direction]
+    if apart == 2:
+        quarters.insert(0, turned[(turned.index(_place.facing) + 1) % 4])
+    slid = False
+    for quarter in quarters:
+        dx, dy = DIRECTIONS[quarter]
+        if heights.get((_place.x + dx, _place.y + dy), 0):
+            _push(hands, quarter)
+        else:
+            _quarter(hands, quarter, "human")
+            slid = True
+    if slid:
+        _recentre(hands, "human")
+
+
+def _probe(hands, direction: str) -> bool:
+    """Whether the cell in front is free: one step at it, and back if it was."""
+    turned = "nesw"
+    try:
+        _step(hands, direction, "human", f"probe {direction}")
+    except _Blocked:
+        return False
+    _step(hands, turned[(turned.index(direction) + 2) % 4], "human", "probe back")
+    return True
+
+
+def _centre(hands, facing: str, heights, area) -> None:
+    """A step at a block ends up to a quarter cell toward it: step into a
+    free neighbour and back, which ends on the middle of the cell."""
+    back = {"n": "s", "s": "n", "e": "w", "w": "e"}
+    for away in (back[facing], *(d for d in "nesw" if d not in (facing, back[facing]))):
+        dx, dy = DIRECTIONS[away]
+        there = (_place.x + dx, _place.y + dy)
+        if heights.get(there, 0) or not plans.inside(there, area):
+            continue
+        _step(hands, away, "human", f"centre {away}")
+        _step(hands, back[away], "human", "centre back")
+        return
+
+
+def _find(hands, item: str) -> tuple[int, int, int]:
+    """The bag page, row and column of the first stack named `item`."""
+    wanted = _label(hands, item)
+    for page in BLOCK_PAGES:
+        for row in (1, 2, 3):
+            for column in range(1, 11):
+                try:
+                    _goto(hands, page, row, column)
+                except RoutineStopped:
+                    break
+                label = checks.bag_label(hands.frame())
+                if label is not None and checks.same_label(label, wanted):
+                    return page, row, column
+    _close_bag(hands)
+    raise RoutineStopped(f"{item} is not in the bag", step="search")
+
+
+def _close_bag(hands) -> None:
+    for _ in range(3):
+        if hands.context() != "bag":
+            return
+        hands.press("B")
+        hands.wait(900)
+
+
+def _camera_ref(hands, log):
+    """Keep a top-down picture of the cell the camera is about to be turned
+    on, to tell afterwards how it lies."""
+    _top(hands)
+    frame = _rest(hands)
+    log.picture("camera.png", frame)
+    log.write("camera_ref")
+    return frame
+
+
+def _yaw(hands, log, right: float, turned: int) -> None:
+    """Turn the camera a quarter (right > 0) and write down how many quarters
+    to the right it then stands, before the push when turning away from
+    square and after it when turning back. A process that dies in between
+    leaves the camera turned, and every direction after that is a quarter
+    off (2026-12-05: this is how the kill trials lost the origin)."""
+    if turned:
+        log.write("camera", turned=turned)
+    hands.stick("R", right, 0.0, YAW_MS)
+    hands.wait(400)
+    if not turned:
+        log.write("camera", turned=0)
+
+
+def _restore_camera(hands, log) -> None:
+    """In a new process: turn the camera back by as many quarters as the log
+    says it was left turned. Where the kept picture was taken on this cell
+    and the ground tells the sides apart, the picture decides instead."""
+    events = log.events()
+    turned, kept_at, moved_at = 0, -1, -1
+    for index, line in enumerate(events):
+        if line["event"] == "camera":
+            turned = line["turned"]
+        elif line["event"] == "camera_ref":
+            kept_at = index
+        elif line["event"] == "step":
+            moved_at = index
+    kept = None
+    if kept_at > moved_at:
+        kept = checks.cv2.imread(str(log.folder / "camera.png"))
+    for attempt in (1, 2):
+        _square(hands)
+        seen = None
+        if kept is not None:
+            _top(hands)
+            seen = position.quarter(kept, _rest(hands))
+        hands.log(routine="restore camera", logged=turned, seen=seen)
+        if seen is not None:
+            if seen == 0 and turned:
+                # Or the next restart, with no picture to go by, would turn
+                # a square camera by the stale count.
+                log.write("camera", turned=0, seen=0)
+            turned = seen
+        if not turned:
+            return
+        if attempt == 2:
+            break
+        for _ in range(1 if turned == 3 else turned):
+            hands.stick("R", 1.0 if turned == 3 else -1.0, 0.0, YAW_MS)
+            hands.wait(600)
+        log.write("camera", turned=0, restored=turned)
+        if kept is None:
+            _square(hands)
+            return
+        turned = 0
+    raise RoutineStopped(
+        "the camera could not be turned back to how it was. Nothing was broken",
+        step="restart",
+    )
+
+
+def _photo_stands(width: int, depth: int) -> list[tuple[str, tuple[int, int]]]:
+    """Where the top-down pictures are taken from: beside the middle of the
+    east side, and for a wide footprint the west side too. From the south
+    the top of a third layer in the back row is cut off by the screen."""
+    y = plans.BASE[1] + depth // 2
+    stands = [("east", (plans.BASE[0] + width, y))]
+    if width > 3:
+        stands.append(("west", (plans.BASE[0] - 1, y)))
+    return stands
+
+
+def _photos(hands, log, name: str, width, depth, heights, area) -> list[str]:
+    _empty_hand(hands, "human")
+    saved = []
+    for side, stand in _photo_stands(width, depth):
+        _go(hands, stand, heights, area, log)
+        _top(hands)
+        saved.append(log.picture(f"{name}-{side}.png", _rest(hands)))
+    return saved
+
+
+def _origin_check(hands, log, heights, area) -> str:
+    _go(hands, (0, 0), heights, area, log)
+    return check_position(hands)
+
+
+def _place_one(hands, log, job, held, heights) -> None:
+    """One block, written down before A is sent. Returns when it is counted
+    and seen on its cell; anything else stops, with the log saying what is
+    known."""
+    x, y, layer = job.cell
+    dx, dy = DIRECTIONS[job.facing]
+    step = f"cell {job.cell}"
+    for attempt in (1, 2):
+        # The camera looks straight down here: every way into this loop ends
+        # on `_top`, so the pitch is set from there without going up first.
+        before = _rest(hands)
+        if _in_hand(hands, before) != "human":
+            raise RoutineStopped("the block is no longer in hand", step=step)
+        log.write("placing", cell=list(job.cell), item=job.item, stand=list(job.stand))
+        hands.stick("R", 0.0, 1.0, PLACE_PITCH[layer])
+        hands.wait(400)
+        _press_if(
+            hands,
+            "A",
+            lambda frame: _in_hand(hands, frame) == "human",
+            step,
+            "nothing was in hand when A was about to be sent",
+        )
+        hands.wait(1300)
+        try:
+            counted = _count_changed(hands, held, step)
+        except RoutineStopped as stop:
+            _close_bag(hands)
+            raise RoutineStopped(
+                f"{stop} Stopped at {step}: whether it was placed is not known; the "
+                "bag is closed",
+                step=step,
+            ) from None
+        _top(hands)
+        seen = position.landed(before, _rest(hands), "human", layer)
+        hands.log(
+            routine="build",
+            cell=list(job.cell),
+            attempt=attempt,
+            counted=counted,
+            seen=None if seen is None else [round(seen[0], 2), round(seen[1], 2)],
+        )
+        if counted and seen is not None:
+            off = max(abs(seen[0] - dx), abs(seen[1] - dy))
+            if off < LANDED_OFF:
+                log.write("placed", cell=list(job.cell), item=job.item)
+                heights[(x, y)] = layer
+                return
+            there = (_place.x + round(seen[0]), _place.y + round(seen[1]))
+            wrong = [there[0], there[1], heights.get(there, 0) + 1]
+            log.write("placed", cell=wrong, item=job.item, meant=list(job.cell))
+            raise RoutineStopped(
+                f"the block for {job.cell} appeared on {tuple(wrong)}; it is logged "
+                "there. Call teardown",
+                step=step,
+            )
+        if not counted and seen is None:
+            log.write("not_placed", cell=list(job.cell), attempt=attempt)
+            continue
+        raise RoutineStopped(
+            f"the count {'changed' if counted else 'did not change'} but the picture "
+            f"{'shows nothing new' if seen is None else 'shows a new block'}: whether "
+            f"{job.cell} holds a block is not known. Call teardown",
+            step=step,
+        )
+    raise RoutineStopped(
+        f"two presses placed nothing on {job.cell}. Call teardown", step=step
+    )
+
+
+@routine(
+    "Build a blueprint from blueprints/ block by block, in the human form, "
+    "from the cell the character stands on: that cell becomes the origin (0, "
+    "0) and the footprint starts two cells east and two cells north of it. "
+    "Refuses before any input when a cell cannot be placed (nothing under it, "
+    "no free cell beside it, above 3 layers), when a block lies on a kind it "
+    "does not show on, when a block has no label picture, or when an earlier "
+    "build was not taken down. Every block is counted in the bag and seen on "
+    "its cell; a layer is photographed when it is finished. After any stop "
+    "the only next step is `teardown`: do not place blocks yourself.",
+    blueprint=Param(str),
+)
+def build(hands, blueprint):
+    plan = _blueprint(blueprint)
+    cells = plans.cells(plan)
+    try:
+        jobs = plans.build_order(cells, plan.width, plan.depth, FACINGS, REACH)
+    except plans.Unbuildable as exc:
+        raise RoutineStopped(str(exc), step="plan") from None
+    unseen = plans.unseen(cells, SEEN_ON)
+    if unseen:
+        raise RoutineStopped(
+            f"{len(unseen)} blocks lie on a kind they were never seen to show on, "
+            f"the first at {unseen[0]}",
+            step="plan",
+        )
+    items = sorted(set(cells.values()))
+    for item in items:
+        _label(hands, item)
+    log = _Log(ACTIVE)
+    if log.path.exists():
+        raise RoutineStopped(
+            f"an earlier build is still on the site ({log.path}): call teardown first",
+            step="plan",
+        )
+    if hands.context() != "explore":
+        raise RoutineStopped("needs the human form in explore", step="plan")
+    area = plans.site(plan.width, plan.depth)
+    mark_origin(hands)
+    _site["origin"] = _place.origin
+    log.picture("origin.png", _place.origin)
+    stock = {}
+    for item in items:
+        page, row, column = _find(hands, item)
+        mark = checks.count_mark(hands.frame(), (row, column))
+        log.picture(f"count-{item.encode().hex()}.png", mark * 255)
+        stock[item] = [page, row, column]
+    _close_bag(hands)
+    log.write(
+        "start", blueprint=blueprint, width=plan.width, depth=plan.depth, stock=stock
+    )
+    heights: dict = {}
+    ring = [
+        (1, 1),
+        (plan.width + 2, 1),
+        (plan.width + 2, plan.depth + 2),
+        (1, plan.depth + 2),
+        (1, 1),
+    ]
+    for corner in ring:
+        _go(hands, corner, heights, area, log)
+    _photos(hands, log, "before", plan.width, plan.depth, heights, area)
+    held, held_item, layer = None, None, 1
+    for job in jobs:
+        if job.cell[2] != layer:
+            _finish_layer(hands, log, plan, layer, heights, area)
+            layer, held_item = job.cell[2], None
+        _go(hands, job.stand, heights, area, log, avoid=(job.cell[:2],))
+        if _place.facing != job.facing:
+            _turn(hands, job.facing, heights)
+            held_item = None
+        if held_item != job.item or _in_hand(hands, hands.frame()) != "human":
+            take(hands, job.item, stock[job.item][0])
+            held, held_item = _start_count(hands), job.item
+        _place_one(hands, log, job, held, heights)
+    _finish_layer(hands, log, plan, layer, heights, area)
+    _go(hands, (plans.BASE[0] + plan.width // 2, 0), heights, area, log)
+    views = _views(hands, log)
+    _go(hands, (0, 0), heights, area, log)
+    log.write("built", blocks=len(jobs))
+    return (
+        f"built {blueprint}: {len(jobs)} blocks placed and seen. Pictures of every "
+        f"layer and {len(views)} side views are in {log.folder}. Take it down with teardown"
+    )
+
+
+def _finish_layer(hands, log, plan, layer, heights, area) -> None:
+    _empty_hand(hands, "human")
+    checked = _origin_check(hands, log, heights, area)
+    saved = _photos(hands, log, f"layer-{layer}", plan.width, plan.depth, heights, area)
+    log.write(
+        "layer",
+        layer=layer,
+        pictures=saved,
+        expected=plans.expected(plan, layer - 1),
+        origin=checked,
+    )
+
+
+def _views(hands, log) -> list[str]:
+    """The structure from four sides: after each quarter turn the camera is
+    squared on the grid again (four turns of YAW_MS drifted 16 degrees)."""
+    saved = []
+    _camera_ref(hands, log)
+    for view in range(1, 5):
+        _square(hands)
+        _pitch(hands, PITCH["mid"])
+        saved.append(log.picture(f"view-{view}.png", hands.frame()))
+        _top(hands)
+        _yaw(hands, log, 1.0, view % 4)
+    _square(hands)
+    return saved
+
+
+def _pp(frame) -> float:
+    """The share of the PP gauge that is filled: the blue arc over the move
+    wheel. By night the scene behind it reads as blue too (2.68 was read), so
+    a value above 1.2 says nothing."""
+    x, y, w, h = PP_ROI
+    hsv = checks.cv2.cvtColor(frame[y : y + h, x : x + w], checks.cv2.COLOR_BGR2HSV)
+    blue = checks.cv2.inRange(hsv, (105, 60, 150), (135, 255, 255))
+    return float((blue > 0).sum()) / PP_FULL
+
+
+def _eat(hands, item: str, page: int, most: int) -> tuple[int, bool]:
+    if hands.context() not in ("explore", "bag"):
+        raise RoutineStopped("needs the human form in explore", step="start")
+    wanted = _label(hands, item)
+
+    def under_cursor(frame) -> bool:
+        label = checks.bag_label(frame)
+        return label is not None and checks.same_label(label, wanted)
+
+    for row, column in ((r, c) for r in (1, 2, 3) for c in range(1, 11)):
+        try:
+            _goto(hands, page, row, column)
+        except RoutineStopped:
+            continue
+        if under_cursor(hands.frame()):
+            break
+    else:
+        _close_bag(hands)
+        raise RoutineStopped(f"{item} is not on page {page}", step="search")
+    _press_if(hands, "A", under_cursor, "take", "the label under the cursor changed")
+    hands.wait(1000)
+    full = hands.template("note_pp_full.png")
+    eaten, is_full = 0, False
+    while eaten < most and not is_full:
+        if not _prompt(hands, hands.frame(), "eat"):
+            if not eaten:
+                raise RoutineStopped("the prompt does not offer to eat", step="take")
+            break
+        _press_if(
+            hands,
+            "A",
+            lambda frame: _prompt(hands, frame, "eat"),
+            f"portion {eaten + 1}",
+            f"the eat prompt was gone when it was about to be sent; ate {eaten}",
+        )
+        eaten += 1
+        for _ in range(11):
+            hands.wait(150)
+            if checks.label_score(hands.frame(), full, NOTE_PP_ROI) >= SEEN:
+                is_full = True
+        hands.wait(200)
+    if _prompt(hands, hands.frame(), "spit") or _prompt(hands, hands.frame(), "eat"):
+        hands.press("R")
+        hands.wait(800)
+    return eaten, is_full
+
+
+@routine(
+    "Human form: eat a food from the bag by its name until the game says PP is "
+    "full, at most `most` portions. A is pressed only on that name and only "
+    "under the eat prompt. Needs a label picture of the name.",
+    item=Param(str),
+    page=Param(int, 1, 4),
+    most=Param(int, 1, 10),
+)
+def eat(hands, item, page, most):
+    eaten, is_full = _eat(hands, item, page, most)
+    return f"ate {eaten}; PP full: {'yes' if is_full else 'not seen'}"
+
+
+def _aim(hands, log, layer: int, facing: str) -> None:
+    rises, pitch = AIM[layer]
+    _descend(hands)
+    # Set again for every layer: aimed three times running on one setting,
+    # the third found nothing targeted on a block (2026-12-05).
+    _pitch(hands, PITCH["mid"])
+    _ascend(hands, rises)
+    if pitch != PITCH["mid"]:
+        _pitch(hands, pitch)
+    if YAW[facing]:
+        _yaw(hands, log, YAW[facing], 1)
+
+
+def _unaim(hands, log, facing: str) -> None:
+    if YAW[facing]:
+        _yaw(hands, log, -YAW[facing], 0)
+
+
+def _targeted(hands) -> bool:
+    return _prompt(hands, hands.frame(), "break")
+
+
+def _zap(hands, step: str) -> bool:
+    """Y on what is targeted; whether the pick-up note followed."""
+    for _ in range(30):
+        if not _note(hands):
+            break
+        hands.wait(200)
+    _press_if(
+        hands,
+        "Y",
+        lambda frame: _prompt(hands, frame, "break"),
+        step,
+        "the break prompt was gone when Y was about to be sent",
+    )
+    for _ in range(23):
+        hands.wait(150)
+        if _note(hands):
+            return True
+    return False
+
+
+def _take_column(hands, log, take, done: int, unsure: bool) -> None:
+    """Magnet Rise, facing the column: its layers from the top down, each
+    aimed at from its own height. Only the break prompt says whether a layer
+    holds a block: aimed at an empty layer it never showed (61 of 61), at a
+    block always (42 of 42), while the dashed outline did neither."""
+    column = list(take.column)
+    top = take.count + (1 if take.maybe else 0)
+    broke = done
+    pending = None
+    # First the layer above: a block there that the log does not have would
+    # be left in the air by breaking the one under it (seen 2026-12-05).
+    above = top - done + 1
+    if above <= max(AIM):
+        _aim(hands, log, above, take.facing)
+        over = _targeted(hands)
+        _unaim(hands, log, take.facing)
+        if over:
+            raise RoutineStopped(
+                f"column {tuple(column)}: layer {above} holds something the log "
+                "does not have. Nothing was broken",
+                step=f"column {tuple(column)} check",
+            )
+    for layer in range(top - done, 0, -1):
+        step = f"column {tuple(column)} layer {layer}"
+        doubtful = (take.maybe and layer == top) or (unsure and layer == top - done)
+        _aim(hands, log, layer, take.facing)
+        if not _targeted(hands):
+            _unaim(hands, log, take.facing)
+            if take.maybe and layer == top:
+                # Written now: a later run must not count this layer again.
+                log.write("absent", column=column, layer=layer)
+                pending = "absent"
+                continue
+            if doubtful:
+                log.write(
+                    "broke", column=column, layer=layer, how="gone after a restart"
+                )
+                broke += 1
+                continue
+            raise RoutineStopped(
+                f"{step}: the log has a block there but nothing is targeted. "
+                "Nothing more was broken",
+                step=step,
+            )
+        log.write("breaking", column=column, layer=layer)
+        if not _zap(hands, step):
+            _unaim(hands, log, take.facing)
+            _untransform(hands)
+            _eat(hands, *PP_FOOD, 1)
+            # Changing back can leave another facing; without the block in
+            # front again, "nothing targeted" below would not mean it is gone.
+            _push(hands, take.facing)
+            magnet_on(hands)
+            _square(hands)
+            _aim(hands, log, layer, take.facing)
+            # The last line stays `breaking`: only a note may lead to `broke`,
+            # and a miss of the aim reads the same as an empty layer.
+            if not _targeted(hands):
+                raise RoutineStopped(
+                    f"{step}: Y gave no pick-up note, and after eating nothing "
+                    "is targeted there. Call teardown again",
+                    step=step,
+                )
+            if not _zap(hands, step):
+                raise RoutineStopped(
+                    f"{step}: Y gave no pick-up note, also after eating", step=step
+                )
+        hands.wait(600)
+        if _targeted(hands):
+            raise RoutineStopped(
+                f"{step}: something is still targeted there after the break", step=step
+            )
+        _unaim(hands, log, take.facing)
+        log.write("broke", column=column, layer=layer)
+        broke += 1
+        if take.maybe and layer == top:
+            pending = "removed"
+    log.write("emptied", column=column, k=broke, pending=pending)
+
+
+def _read_log(log):
+    """What the log says stands on the site: confirmed cells, the cell whose
+    placing was never confirmed, blocks broken per column so far, the columns
+    emptied, and the column whose last line is a `breaking` without `broke`."""
+    placed, pending, broke, emptied, unsure, start = {}, None, {}, set(), None, None
+    for line in log.events():
+        event = line["event"]
+        if event == "start":
+            start = line
+        elif event == "placing":
+            pending = tuple(line["cell"])
+        elif event == "placed":
+            placed[tuple(line["cell"])] = line["item"]
+            pending = None
+        elif event in ("not_placed", "absent"):
+            pending = None
+        elif event == "breaking":
+            unsure = tuple(line["column"])
+        elif event == "broke":
+            column = tuple(line["column"])
+            broke[column] = broke.get(column, 0) + 1
+            unsure = None
+        elif event == "emptied":
+            emptied.add(tuple(line["column"]))
+            unsure = None
+    return start, placed, pending, broke, emptied, unsure
+
+
+@routine(
+    "Take down what `build` placed, from its log, and nothing else: "
+    "walks in the human form to a free cell beside each column, transforms "
+    "with Magnet Rise there, breaks the column from the top down (each layer "
+    "aimed at from its own height, Y only under the break prompt), changes "
+    "back and walks into the emptied cell. Eats 原味沙拉 when PP runs low. In "
+    "a new run it first checks the position against the picture of the "
+    "origin and breaks nothing if that fails. Ends by comparing the bag "
+    "counts with those before the build."
+)
+def teardown(hands):
+    log = _Log(ACTIVE)
+    start, placed, pending, broke, emptied, unsure = _read_log(log)
+    if start is None:
+        raise RoutineStopped("there is no build to take down", step="read the log")
+    width, depth = start["width"], start["depth"]
+    area = plans.site(width, depth)
+    _close_bag(hands)
+    if hands.context() == "placing" or _confirm_open(hands):
+        _untransform(hands)
+    if hands.context() != "explore":
+        raise RoutineStopped("needs the human form in explore", step="start")
+    _empty_hand(hands, "human")
+    left = {c: i for c, i in placed.items() if c[:2] not in emptied}
+    if pending is not None and pending[:2] in emptied:
+        pending = None
+    heights = _heights(left)
+    for column, count in broke.items():
+        if column in heights:
+            heights[column] = max(0, heights[column] - count)
+    if pending is not None:
+        heights[pending[:2]] = heights.get(pending[:2], 0) + 1
+    standing = {c: h for c, h in heights.items() if h}
+    if _place.origin is None or _place.origin is not _site["origin"]:
+        last = log.events()[-1]
+        origin = checks.cv2.imread(str(log.folder / "origin.png"))
+        if origin is None:
+            raise RoutineStopped("the picture of the origin is missing", step="restart")
+        _place.origin = _site["origin"] = origin
+        (_place.x, _place.y), _place.facing = last["at"], last["facing"]
+        _place.off = [0.0, 0.0]
+    # Also after a stop earlier in this process: the camera is wherever the
+    # aim left it, and a step is measured under the top-down view only.
+    _restore_camera(hands, log)
+    _ready(hands, "start")
+    log.write("teardown", restart=True, check=_origin_check(hands, log, standing, area))
+    order = plans.teardown_order(left, width, depth, FACINGS, (0, 0), pending)
+    for take in order:
+        done = broke.get(take.column, 0)
+        step = f"column {take.column}"
+        _go(hands, take.stand, standing, area, log)
+        # No turn before this: a step does not depend on the facing, and
+        # changing back from Magnet Rise leaves a facing the program does not
+        # know. The two pushes below are what face the column.
+        free = _probe(hands, take.facing)
+        if free and take.count - done > 0 and unsure != take.column:
+            raise RoutineStopped(
+                f"{step}: the log has {take.count - done} blocks there but the cell "
+                "is free. Nothing was broken",
+                step=step,
+            )
+        if free:
+            log.write(
+                "emptied",
+                column=list(take.column),
+                k=done,
+                pending="absent" if take.maybe else None,
+            )
+            standing[take.column] = 0
+            continue
+        if max(abs(_place.off[0]), abs(_place.off[1])) > OFF_CENTRE:
+            _centre(hands, take.facing, standing, area)
+        _push(hands, take.facing)
+        here = _camera_ref(hands, log)
+        gauge = _pp(here)
+        if gauge < PP_LOW:
+            _eat(hands, *PP_FOOD, 1)
+        magnet_on(hands)
+        _square(hands)
+        _take_column(hands, log, take, done, unsure == take.column)
+        _untransform(hands)
+        _top(hands)
+        got = position.moved(here, _rest(hands), "human")
+        if got is None or max(abs(got[0]), abs(got[1])) >= STAND_SLIDE:
+            raise RoutineStopped(
+                f"{step}: after changing back the character is not where it stood",
+                step=step,
+            )
+        _place.off = [_place.off[0] + got[0], _place.off[1] + got[1]]
+        standing[take.column] = 0
+        if not _probe(hands, take.facing):
+            raise RoutineStopped(
+                f"{step}: logged as emptied but the cell cannot be walked into",
+                step=step,
+            )
+        log.write("step")
+    after = _photos(hands, log, "after", width, depth, {}, area)
+    _go(hands, (0, 0), {}, area, log)
+    differ = []
+    for item, (page, row, column) in start["stock"].items():
+        _goto(hands, page, row, column)
+        mark = checks.count_mark(hands.frame(), (row, column))
+        saved = checks.cv2.imread(
+            str(log.folder / f"count-{item.encode().hex()}.png"), 0
+        )
+        if saved is None or not checks.same_count(mark, (saved > 127).astype("uint8")):
+            differ.append(item)
+    _close_bag(hands)
+    if differ:
+        log.write("counts_differ", items=differ)
+        raise RoutineStopped(
+            f"everything logged was taken down, but the bag count of {', '.join(differ)} "
+            f"is not what it was before the build. The log stays at {log.folder}",
+            step="compare the counts",
+        )
+    log.write("done", pictures=after)
+    kept = ACTIVE.with_name(f"{time.strftime('%Y%m%d-%H%M%S')}-{start['blueprint']}")
+    ACTIVE.rename(kept)
+    return (
+        f"taken down: {len(order)} columns, every one logged as emptied; the bag "
+        f"counts are what they were before the build. Log and pictures: {kept}"
+    )

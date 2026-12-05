@@ -5,6 +5,7 @@ import sys
 from importlib.metadata import version
 
 from autoplay.core.tools import (
+    blueprint,
     capture_view,
     classify,
     latency,
@@ -12,6 +13,7 @@ from autoplay.core.tools import (
     pad,
     play,
     probe,
+    routine,
     soak,
     template,
 )
@@ -28,6 +30,8 @@ _REGISTRARS = (
     latency.register,
     lessons_cli.register,
     play.register,
+    routine.register,
+    blueprint.register,
 )
 
 

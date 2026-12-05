@@ -161,7 +161,18 @@ def test_the_routines_file_loads_and_names_what_the_guide_names():
         "break_front",
         "break_column",
         "eat_berries",
+        "eat",
+        "build",
+        "teardown",
         "leave",
+        "square",
+        "mark_origin",
+        "walk_to",
+        "where",
+        "check_position",
+        "face",
+        "take",
+        "put_away",
     }
     assert routines["leave"].params == {}
 

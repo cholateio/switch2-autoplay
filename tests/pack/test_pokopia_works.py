@@ -1,0 +1,810 @@
+"""Building a Pokopia blueprint and taking it down: the order of what is
+done, what is written down and when it stops. The game is a small model of
+the site; the picture-level helpers the routines call are replaced by it."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+from test_pokopia_position import frame, ground, with_character
+
+from autoplay.core.pack.routines import RoutineStopped, load_routines
+
+PACK = Path(__file__).parents[2] / "game_packs" / "pokopia"
+T, G, SALAD = "時尚石頭地磚", "草原的草皮", "原味沙拉"
+DIRS = {"e": (1, 0), "w": (-1, 0), "n": (0, 1), "s": (0, -1)}
+PICTURE = np.zeros((8, 8, 3), np.uint8)
+
+
+class Hands:
+    def __init__(self, world):
+        self.world = world
+
+    def context(self):
+        return self.world.context or (
+            "explore" if self.world.form == "human" else "placing"
+        )
+
+    def frame(self):
+        return PICTURE
+
+    def press(self, button, *args, **kwargs):
+        self.world.inputs.append(button)
+
+    def stick(self, which, x, y, ms):
+        self.world.inputs.append(f"stick {which}")
+        if which == "R" and x and not self.world.stuck:
+            self.world.turned = (self.world.turned + (1 if x > 0 else -1)) % 4
+
+    def combo(self, *args, **kwargs):
+        self.world.inputs.append("combo")
+
+    def wait(self, ms):
+        pass
+
+    def log(self, **fields):
+        pass
+
+    def template(self, name):
+        return PICTURE
+
+
+class World:
+    """The site as the game would have it, and what the routines did to it."""
+
+    def __init__(self, tmp_path, blueprint="floor-wall-3"):
+        self.routines = load_routines(PACK / "routines.py")
+        self.g = g = self.routines["build"].run.__globals__
+        self.place = g["_place"]
+        self.blocks: dict = {}
+        self.stock = {T: 70, G: 99}
+        self.form, self.hand, self.context = "human", None, None
+        self.inputs, self.seen, self.aims, self.transforms = [], None, [], []
+        self.at_press: list = []
+        self.pp, self.gauge, self.eaten = True, 1.0, 0
+        self.drop = "front"
+        self.count_error = False
+        self.slipped = False
+        self.push_slide = 0.0
+        self.ghost: set = set()
+        self.sticky = False
+        self.kill_at = None
+        self.turned, self.readable, self.stuck = 0, True, False
+        self.blueprint = blueprint
+        g["ACTIVE"] = tmp_path / "build" / "active"
+        self.log_path = g["ACTIVE"] / "log.jsonl"
+        patches = {
+            "mark_origin": self.mark_origin,
+            "check_position": self.check_position,
+            "_step": self.step,
+            "_quarter": self.quarter,
+            "_recentre": lambda hands, form: None,
+            "_measure": lambda hands, before, form, step: (self.push_slide, 0.0, 1.0),
+            "_rest": lambda hands: PICTURE,
+            "_top": lambda hands: None,
+            "_pitch": lambda hands, value: None,
+            "_ready": lambda hands, step: "human",
+            "_square": lambda hands: (0.0, 5, 1),
+            "_empty_hand": self.empty_hand,
+            "_in_hand": lambda hands, frame: "human" if self.hand else None,
+            "take": self.take,
+            "_start_count": lambda hands: object(),
+            "_count_changed": self.count_changed,
+            "_press_if": self.press_if,
+            "_label": lambda hands, item: None,
+            "_find": self.find,
+            "_goto": self.goto,
+            "_close_bag": lambda hands: (
+                self.inputs.append("close bag") if self.context else None
+            ),
+            "magnet_on": self.magnet_on,
+            "_untransform": self.untransform,
+            "_confirm_open": lambda hands: False,
+            "_aim": self.aim,
+            "_unaim": lambda hands, log, facing: None,
+            "_targeted": self.targeted,
+            "_zap": self.zap,
+            "_eat": self.eat,
+            "_pp": lambda frame: self.gauge,
+        }
+        g.update(patches)
+        g["checks"].count_mark = lambda frame, cell: self.mark()
+        g["position"].landed = lambda before, after, form, layer=1: self.seen
+        g["position"].moved = lambda a, b, form: (0.0, 0.0, 1.0)
+        g["position"].quarter = lambda kept, now: self.turned if self.readable else None
+        self.place.origin = None
+        self.place.x = self.place.y = 0
+        self.place.off, self.place.facing = [0.0, 0.0], "n"
+        self.cursor = None
+
+    # --- the picture-level helpers, as the model of the site answers them
+    def height(self, column):
+        return len(self.blocks.get(tuple(column), []))
+
+    def front(self):
+        dx, dy = DIRS[self.place.facing]
+        return (self.place.x + dx, self.place.y + dy)
+
+    def last_line(self):
+        lines = self.log_path.read_text(encoding="utf-8").splitlines()
+        return json.loads(lines[-1])
+
+    def events(self, kind=None):
+        if not self.log_path.is_file():
+            return []
+        lines = [
+            json.loads(x)
+            for x in self.log_path.read_text(encoding="utf-8").splitlines()
+        ]
+        return [x for x in lines if kind is None or x["event"] == kind]
+
+    def mark_origin(self, hands):
+        self.place.origin = PICTURE
+        self.place.x = self.place.y = 0
+        self.place.off, self.place.facing = [0.0, 0.0], "n"
+        return "origin"
+
+    def check_position(self, hands):
+        if self.slipped:
+            raise RoutineStopped("the grid has slipped", step="compare")
+        return "position confirmed"
+
+    def step(self, hands, direction, form, step, loose=False):
+        assert self.form == "human", "walked while transformed"
+        dx, dy = DIRS[direction]
+        there = (self.place.x + dx, self.place.y + dy)
+        if self.height(there) or there in self.ghost:
+            raise self.g["_Blocked"]("blocked", step=step)
+        self.place.x, self.place.y = there
+
+    def quarter(self, hands, direction, form):
+        dx, dy = DIRS[direction]
+        assert not self.height((self.place.x + dx, self.place.y + dy)), (
+            "slid into a block"
+        )
+        self.place.facing = direction
+
+    def empty_hand(self, hands, form):
+        self.hand = None
+
+    def take(self, hands, item, page):
+        self.hand = item
+        return "taken"
+
+    def find(self, hands, item):
+        self.cursor = item
+        return 4, 1, {T: 2, G: 4}[item]
+
+    def goto(self, hands, page, row, column):
+        self.cursor = {2: T, 4: G}.get(column)
+
+    def mark(self):
+        mark = np.zeros((32, 32), np.uint8)
+        mark.ravel()[: self.stock.get(self.cursor or T, 0) * 4] = 1
+        return mark
+
+    def press_if(self, hands, button, require, step, why, confirm=None):
+        assert button == "A"
+        self.inputs.append("A")
+        self.at_press.append(self.last_line())
+        if self.kill_at == "A":
+            raise KeyboardInterrupt
+        self.seen, self.placed_now = None, False
+        if self.drop is None:
+            return
+        dx, dy = DIRS[self.place.facing]
+        cell = (
+            self.front()
+            if self.drop == "front"
+            else (self.place.x + 2 * dx, self.place.y + 2 * dy)
+        )
+        self.blocks.setdefault(cell, []).append(self.hand)
+        self.stock[self.hand] -= 1
+        self.placed_now = True
+        self.seen = (cell[0] - self.place.x, cell[1] - self.place.y)
+
+    def count_changed(self, hands, held, step):
+        if self.count_error:
+            self.context = "bag"
+            raise RoutineStopped("the item is no longer in its bag cell", step=step)
+        return self.placed_now
+
+    def magnet_on(self, hands):
+        self.form = "magnet"
+        self.transforms.append(("on", (self.place.x, self.place.y)))
+
+    def untransform(self, hands):
+        self.form = "human"
+        self.transforms.append(("off", (self.place.x, self.place.y)))
+        return "human form again"
+
+    def aim(self, hands, log, layer, facing):
+        assert self.form == "magnet"
+        self.aimed = layer
+        self.aims.append((self.front(), layer))
+
+    def targeted(self, hands):
+        return self.height(self.front()) >= self.aimed or (
+            self.sticky and "Y" in self.inputs
+        )
+
+    def zap(self, hands, step):
+        self.inputs.append("Y")
+        self.at_press.append(self.last_line())
+        if self.kill_at == "Y before":
+            raise KeyboardInterrupt
+        if not self.pp:
+            return False
+        column = self.front()
+        assert self.height(column) == self.aimed, (
+            "broke a layer that is not the top one"
+        )
+        item = self.blocks[column].pop()
+        self.stock[item] += 1
+        if self.kill_at == "Y after":
+            raise KeyboardInterrupt
+        return True
+
+    def eat(self, hands, item, page, most):
+        assert self.form == "human"
+        self.eaten += 1
+        self.pp = True
+        return 1, True
+
+    # --- running
+    def build(self, name=None):
+        return self.routines["build"].run(Hands(self), blueprint=name or self.blueprint)
+
+    def teardown(self):
+        return self.routines["teardown"].run(Hands(self))
+
+    def restart(self):
+        """A new process: the position is gone, the log and the site stay."""
+        self.place.origin = None
+        self.place.x = self.place.y = 0
+        self.kill_at = None
+        self.form = "human"
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return World(tmp_path)
+
+
+def use_blueprint(world, tmp_path, layers):
+    folder = tmp_path / "fixtures" / "pokopia" / "blueprints"
+    folder.mkdir(parents=True, exist_ok=True)
+    data = {
+        "name": "t",
+        "size": {
+            "width": len(layers[0][0]),
+            "depth": len(layers[0]),
+            "layers": len(layers),
+        },
+        "axes": {"row0": "back", "col0": "left", "layer0": "bottom"},
+        "palette": {"T": T, "G": G},
+        "layers": [{"rows": rows} for rows in layers],
+    }
+    (folder / "t.yaml").write_text(yaml.safe_dump(data, allow_unicode=True), "utf-8")
+    world.blueprint = "t"
+
+
+def test_build_places_every_cell_and_teardown_empties_every_column(world):
+    assert "15 blocks" in world.build()
+    assert sum(len(v) for v in world.blocks.values()) == 15
+    assert world.blocks[(2, 4)] == [T, G, T]
+    assert [e["layer"] for e in world.events("layer")] == [1, 2, 3]
+    assert world.events("layer")[0]["expected"][1] == "  4 T1 T1 T1"
+    assert "taken down: 9 columns" in world.teardown()
+    assert not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+    assert not world.log_path.exists()
+    kept = list((world.log_path.parent.parent).glob("*-floor-wall-3/log.jsonl"))
+    assert len(kept) == 1
+    lines = [json.loads(x) for x in kept[0].read_text(encoding="utf-8").splitlines()]
+    emptied = [x for x in lines if x["event"] == "emptied"]
+    assert sorted(x["k"] for x in emptied) == [1] * 6 + [3] * 3
+
+
+@pytest.mark.parametrize("why", ["unplaceable", "no label", "old log", "own kind"])
+def test_build_refuses_before_any_input(world, tmp_path, why):
+    if why == "unplaceable":
+        use_blueprint(world, tmp_path, [["TTT", "TTT", "TTT"], ["TTT", "TTT", "TTT"]])
+    if why == "own kind":
+        use_blueprint(world, tmp_path, [["T"], ["T"]])
+    if why == "no label":
+
+        def missing(hands, item):
+            raise RoutineStopped("no label picture", step="start")
+
+        world.g["_label"] = missing
+    if why == "old log":
+        world.log_path.parent.mkdir(parents=True)
+        world.log_path.write_text("", "utf-8")
+    with pytest.raises(RoutineStopped):
+        world.build()
+    assert world.inputs == [] and not world.blocks
+
+
+def test_a_blueprint_name_with_a_path_in_it_is_refused(world):
+    with pytest.raises(RoutineStopped, match="letters, digits"):
+        world.build("../floor-wall-3")
+    assert world.inputs == []
+
+
+def test_placing_is_on_disk_before_a_is_sent(world):
+    world.build()
+    assert len(world.at_press) == 15
+    for line in world.at_press:
+        assert line["event"] == "placing"
+    placed = [tuple(e["cell"]) for e in world.events("placed")]
+    assert [tuple(line["cell"]) for line in world.at_press] == placed
+
+
+def test_a_block_whose_count_does_not_change_is_logged_as_not_placed(world):
+    world.drop = None
+    with pytest.raises(RoutineStopped, match="two presses placed nothing"):
+        world.build()
+    assert len(world.events("not_placed")) == 2 and world.events("placed") == []
+    assert world.inputs.count("A") == 2
+
+
+def test_a_stack_used_up_by_the_press_leaves_the_cell_pending(world):
+    world.count_error = True
+    with pytest.raises(RoutineStopped, match="not known"):
+        world.build()
+    assert world.events()[-1]["event"] == "placing"
+    assert world.inputs[-1] == "close bag"
+    world.count_error, world.context = False, None
+    assert "taken down: 1 columns" in world.teardown()
+    assert not any(world.blocks.values())
+
+
+def test_a_block_seen_in_another_cell_is_logged_where_it_was_seen(world):
+    world.drop = "beyond"
+    with pytest.raises(RoutineStopped, match="appeared on"):
+        world.build()
+    (placed,) = world.events("placed")
+    (column,) = [c for c, items in world.blocks.items() if items]
+    assert tuple(placed["cell"]) == (*column, 1) and "meant" in placed
+    world.teardown()
+    assert not any(world.blocks.values())
+
+
+def test_teardown_breaks_only_logged_cells(world):
+    world.build()
+    world.blocks[(6, 1)] = [G]
+    world.stock[G] -= 1
+    with pytest.raises(RoutineStopped, match="bag count of"):
+        world.teardown()
+    assert world.blocks[(6, 1)] == [G]
+    assert sum(len(v) for v in world.blocks.values()) == 1
+    assert world.log_path.exists() and world.events()[-1]["event"] == "counts_differ"
+
+
+def stop_after(world, blocks):
+    """Build until `blocks` blocks stand, then have the process die at the next A."""
+    count = {"n": 0}
+    old = world.press_if
+
+    def press(*args, **kwargs):
+        if count["n"] == blocks:
+            world.kill_at = "A"
+        count["n"] += 1
+        return old(*args, **kwargs)
+
+    world.g["_press_if"] = press
+    with pytest.raises(KeyboardInterrupt):
+        world.build()
+    world.g["_press_if"] = old
+    world.restart()
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_pending_cell_above_a_placed_one(world, there):
+    stop_after(world, 10)
+    pending = tuple(world.events("placing")[-1]["cell"])
+    assert pending[2] == 2
+    if there:
+        world.blocks[pending[:2]].append(G)
+        world.stock[G] -= 1
+    world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_pending_only_column(world, there):
+    stop_after(world, 0)
+    pending = tuple(world.events("placing")[-1]["cell"])
+    if there:
+        world.blocks[pending[:2]] = [T]
+        world.stock[T] -= 1
+    world.inputs.clear()
+    world.teardown()
+    assert not any(world.blocks.values())
+    assert world.inputs.count("Y") == (1 if there else 0)
+    assert bool(world.transforms) == there
+
+
+def test_a_column_that_gives_a_wrong_number_stops(world):
+    world.build()
+    gone = world.blocks[(2, 4)].pop()
+    world.stock[gone] += 1
+    with pytest.raises(RoutineStopped, match="nothing is targeted"):
+        world.teardown()
+    assert world.log_path.exists()
+
+
+def test_something_above_the_logged_blocks_stops(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.blocks[(2, 2)].append(G)
+    with pytest.raises(RoutineStopped):
+        world.teardown()
+    assert "emptied" not in [e["event"] for e in world.events()]
+
+
+def test_each_layer_is_aimed_at_from_its_own_height(world):
+    world.build()
+    world.teardown()
+    column = [layer for cell, layer in world.aims if cell == (2, 4)]
+    assert column == [4, 3, 2, 1]
+    single = [layer for cell, layer in world.aims if cell == (2, 2)]
+    assert single == [2, 1]
+
+
+def test_a_column_is_walked_to_and_left_in_human_form(world):
+    world.build()
+    world.teardown()
+    assert len(world.transforms) == 18
+    for on, off in zip(world.transforms[::2], world.transforms[1::2], strict=True):
+        assert on[0] == "on" and off[0] == "off" and on[1] == off[1]
+
+
+def test_a_logged_column_that_can_be_walked_into_stops(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.blocks[(2, 2)].pop()
+    with pytest.raises(RoutineStopped, match="the cell is free"):
+        world.teardown()
+    assert world.inputs.count("Y") == 0
+
+
+def test_an_emptied_column_that_cannot_be_walked_into_stops(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.ghost.add((2, 2))
+    with pytest.raises(RoutineStopped, match="cannot be walked into"):
+        world.teardown()
+
+
+def test_a_turn_toward_a_block_needs_no_slide(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.push_slide = 0.3
+    with pytest.raises(RoutineStopped, match="moved the character"):
+        world.teardown()
+    assert world.inputs.count("Y") == 0
+
+
+def test_a_low_gauge_eats_at_the_stand_before_transforming(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.gauge = 0.1
+    world.teardown()
+    assert world.eaten == 1
+
+
+def test_breaking_is_on_disk_before_y_is_sent(world):
+    world.build()
+    before = len(world.at_press)
+    world.teardown()
+    for line in world.at_press[before:]:
+        assert line["event"] == "breaking"
+    broke = [(tuple(e["column"]), e["layer"]) for e in world.events("broke")]
+    assert broke == []  # the log was renamed away; read the kept one below
+    kept = next(world.log_path.parent.parent.glob("*-floor-wall-3/log.jsonl"))
+    lines = [json.loads(x) for x in kept.read_text(encoding="utf-8").splitlines()]
+    order = [(tuple(x["column"]), x["layer"]) for x in lines if x["event"] == "broke"]
+    sent = [(tuple(x["column"]), x["layer"]) for x in world.at_press[before:]]
+    assert sent == order and len(order) == 15
+
+
+@pytest.mark.parametrize("point", ["Y before", "Y after"])
+def test_a_restart_after_breaking_without_broke(world, point):
+    world.build()
+    world.kill_at = point
+    with pytest.raises(KeyboardInterrupt):
+        world.teardown()
+    assert world.events()[-1]["event"] == "breaking"
+    world.restart()
+    world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
+
+
+@pytest.mark.parametrize("left_turned", [1, 2, 3])
+def test_a_camera_left_turned_by_a_killed_process_is_turned_back(world, left_turned):
+    world.build()
+    world.kill_at = "Y before"
+    with pytest.raises(KeyboardInterrupt):
+        world.teardown()
+    world.restart()
+    world.turned = left_turned
+    world.teardown()
+    assert world.turned == 0 and not any(world.blocks.values())
+
+
+def killed_while_aiming(world, logged):
+    world.build()
+    world.kill_at = "Y before"
+    with pytest.raises(KeyboardInterrupt):
+        world.teardown()
+    last = world.events()[-1]
+    line = {
+        "event": "camera",
+        "at": last["at"],
+        "facing": last["facing"],
+        "turned": logged,
+    }
+    with world.log_path.open("a", encoding="utf-8") as out:
+        out.write(json.dumps(line) + "\n")
+    world.restart()
+
+
+def test_on_ground_that_looks_the_same_all_round_the_log_says_how_to_turn_back(world):
+    killed_while_aiming(world, 1)
+    world.turned, world.readable = 1, False
+    world.teardown()
+    assert world.turned == 0 and not any(world.blocks.values())
+
+
+def test_the_picture_overrules_a_log_line_written_before_the_turn_was_made(world):
+    killed_while_aiming(world, 1)
+    world.turned = 0
+    world.teardown()
+    assert world.turned == 0 and not any(world.blocks.values())
+
+
+def test_a_camera_that_does_not_turn_back_breaks_nothing(world):
+    killed_while_aiming(world, 1)
+    world.turned, world.stuck = 1, True
+    presses = world.inputs.count("Y")
+    with pytest.raises(RoutineStopped, match="could not be turned back"):
+        world.teardown()
+    assert world.inputs.count("Y") == presses
+
+
+def test_a_restart_between_columns_does_not_turn_the_camera(world):
+    world.build()
+    world.restart()
+    world.readable = False
+    world.inputs.clear()
+    world.teardown()
+    assert "stick R" not in world.inputs and not any(world.blocks.values())
+
+
+def test_teardown_called_again_in_one_process_squares_the_camera_first(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.sticky = True
+    with pytest.raises(RoutineStopped, match="still targeted"):
+        world.teardown()
+    world.sticky = False
+    ready = []
+    world.g["_ready"] = lambda hands, step: ready.append(step) or "human"
+    world.teardown()
+    assert ready == ["start"] and not any(world.blocks.values())
+
+
+def test_broke_lines_before_a_restart_are_counted(world):
+    world.build()
+    count = {"n": 0}
+    old = world.zap
+
+    def zap(hands, step):
+        count["n"] += 1
+        if count["n"] == 3:
+            world.kill_at = "Y before"
+        return old(hands, step)
+
+    world.g["_zap"] = zap
+    with pytest.raises(KeyboardInterrupt):
+        world.teardown()
+    world.g["_zap"] = old
+    assert len(world.events("broke")) == 2
+    world.restart()
+    world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
+
+
+def test_broke_is_written_only_after_the_layer_reads_empty(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.sticky = True
+    with pytest.raises(RoutineStopped, match="still targeted"):
+        world.teardown()
+    assert world.events()[-1]["event"] == "breaking" and world.events("broke") == []
+
+
+def test_a_break_without_a_note_refills_once_then_stops(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.pp = False
+    world.g["_eat"] = lambda hands, item, page, most: (1, True)
+    with pytest.raises(RoutineStopped, match="also after eating"):
+        world.teardown()
+    assert world.inputs.count("Y") == 2 and world.events("broke") == []
+
+
+def test_a_break_without_a_note_goes_on_after_eating(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]])
+    world.build()
+    world.pp = False
+    world.teardown()
+    assert world.eaten == 1 and not any(world.blocks.values())
+
+
+def kept_log(world, kind):
+    """The lines of the one finished build, whose folder teardown renamed."""
+    (path,) = (p for p in world.log_path.parent.parent.glob("*/log.jsonl"))
+    lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+    return [x for x in lines if x["event"] == kind]
+
+
+def test_an_aim_that_misses_after_eating_is_not_logged_as_broke(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"], ["G"]])
+    world.build()
+    world.pp = False
+    targeted, missed = world.g["_targeted"], []
+
+    def misses_once(hands):
+        if world.eaten and not missed:
+            missed.append(True)
+            return False
+        return targeted(hands)
+
+    world.g["_targeted"] = misses_once
+    with pytest.raises(RoutineStopped, match="nothing is targeted"):
+        world.teardown()
+    assert world.events()[-1]["event"] == "breaking" and world.events("broke") == []
+    assert world.inputs.count("Y") == 1 and sum(map(len, world.blocks.values())) == 2
+
+
+def test_a_pending_cell_found_absent_is_not_counted_by_the_next_run(world):
+    stop_after(world, 10)
+    column = tuple(world.events("placing")[-1]["cell"][:2])
+    aim = world.g["_aim"]
+
+    def fails_after_the_verdict(hands, log, layer, facing):
+        if world.events("absent"):
+            raise RoutineStopped("the rise failed", step="aim")
+        return aim(hands, log, layer, facing)
+
+    world.g["_aim"] = fails_after_the_verdict
+    with pytest.raises(RoutineStopped, match="the rise failed"):
+        world.teardown()
+    assert [tuple(line["column"]) for line in world.events("absent")] == [column]
+    world.g["_aim"] = aim
+    world.restart()
+    world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
+
+
+def test_a_picture_that_overrules_the_log_is_logged(world):
+    killed_while_aiming(world, 1)
+    world.turned = 0
+    world.teardown()
+    cameras = kept_log(world, "camera")
+    assert [line["turned"] for line in cameras[-2:]] == [1, 0]
+
+
+def test_an_origin_marked_after_the_build_is_not_the_builds(world):
+    world.build()
+    world.place.origin = object()
+    world.place.x, world.place.y = 3, 3
+    world.teardown()
+    assert not any(world.blocks.values())
+    assert kept_log(world, "teardown")[-1]["at"] == [0, 0]
+
+
+def test_a_restart_with_a_stale_position_breaks_nothing(world):
+    world.build()
+    world.restart()
+    world.slipped = True
+    with pytest.raises(RoutineStopped, match="slipped"):
+        world.teardown()
+    assert "Y" not in world.inputs and sum(len(v) for v in world.blocks.values()) == 15
+
+
+def test_teardown_without_a_build_sends_nothing(world):
+    with pytest.raises(RoutineStopped, match="no build"):
+        world.teardown()
+    assert world.inputs == []
+
+
+def test_landed_reads_the_cell_of_what_appeared():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "pokopia_position_w", PACK / "position.py"
+    )
+    position = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(position)
+    plain = with_character(frame(ground()), 960, 540, "human")
+    for (east, north), layer in (((1, 0), 1), ((0, 1), 1), ((-1, 0), 3)):
+        after = plain.copy()
+        scale = position.RAISED[layer]
+        cx = 960 + east * position.CELL * scale
+        cy = 540 - north * position.CELL * scale
+        half = int(position.CELL * scale / 2) - 4
+        after[int(cy) - half : int(cy) + half, int(cx) - half : int(cx) + half] = (
+            150,
+            120,
+            130,
+        )
+        got = position.landed(plain, after, "human", layer)
+        assert got is not None
+        assert abs(got[0] - east) < 0.2 and abs(got[1] - north) < 0.2
+    assert position.landed(plain, plain.copy(), "human") is None
+
+
+def test_quarter_reads_how_far_the_camera_was_turned():
+    import importlib.util
+
+    import cv2
+
+    spec = importlib.util.spec_from_file_location(
+        "pokopia_position_q", PACK / "position.py"
+    )
+    position = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(position)
+    plain = frame(ground())
+    assert position.quarter(plain, plain.copy()) is None
+    site = plain.copy()
+    site[90:420, 510:1410] = (190, 150, 170)
+    site[420:700, 1100:1410] = (190, 150, 170)
+    assert position.quarter(site, site.copy()) == 0
+    for turns in (1, 2, 3):
+        # A camera turned right shows the ground turned left.
+        spin = cv2.getRotationMatrix2D((960, 540), 90 * turns, 1.0)
+        seen = cv2.warpAffine(site, spin, (1920, 1080), borderMode=cv2.BORDER_REFLECT)
+        assert position.quarter(site, seen) == turns
+
+
+def test_eat_presses_only_under_the_eat_prompt(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    routines = load_routines(PACK / "routines.py")
+    g = routines["eat"].run.__globals__
+    state = {"prompt": None, "presses": [], "portions": 2}
+
+    class Mouth(Hands):
+        def __init__(self):
+            pass
+
+        def context(self):
+            return "explore"
+
+        def press(self, button, *args, require=None, **kwargs):
+            if require is not None and not require(PICTURE):
+                raise g["UnexpectedPicture"]("not that picture")
+            state["presses"].append((button, state["prompt"]))
+            if button == "A" and len(state["presses"]) == 1:
+                state["prompt"] = "eat"
+            elif button == "A" and state["prompt"] == "eat":
+                state["portions"] -= 1
+                if state["portions"] == 0:
+                    state["prompt"] = None
+
+    g["_label"] = lambda hands, item: np.ones((4, 4), np.uint8)
+    g["_goto"] = lambda hands, page, row, column: None
+    g["_close_bag"] = lambda hands: None
+    g["checks"].bag_label = lambda frame: np.ones((4, 4), np.uint8)
+    g["checks"].same_label = lambda a, b: True
+    g["checks"].label_score = lambda frame, template, roi: 0.0
+    g["_prompt"] = lambda hands, frame, name: state["prompt"] == name
+    out = routines["eat"].run(Mouth(), item=SALAD, page=1, most=5)
+    assert out.startswith("ate 2")
+    assert state["presses"] == [("A", None), ("A", "eat"), ("A", "eat")]

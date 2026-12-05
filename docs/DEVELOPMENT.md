@@ -59,6 +59,9 @@ The installer refuses to run under the default execution policy; `-ExecutionPoli
 | `scripts/flash COM4` | Flash `firmware/build/` to the ESP32-S3 |
 | `scripts/flash COM4 build-demo` | Flash the demo build (see Firmware) |
 | `scripts/win python scripts/hello.py COM4` | Check the serial link: prints the firmware's INFO and the PING round-trip time |
+| `uv run ap blueprint check game_packs/pokopia/blueprints/corner-wall.yaml` | Check a blueprint and print its materials; `preview` instead of `check` writes a local HTML page beside it. The format is described at the top of `game_packs/pokopia/blueprint.py`. A file outside a pack needs `--pack DIR` |
+| `uv run ap blueprint from-video fixtures/pokopia/videos/v.mp4 --pack game_packs/pokopia -o fixtures/pokopia/blueprints/v.yaml` | Have a model write a blueprint from a build video: one picture every 2 s (`--every`, `--crop X,Y,W,H`), a build log kept beside the output as `.log.json` (`--log FILE` designs again without watching), then the check and a preview page that also shows 8 stills of the video. Calls the paid API and stops before passing `--max-usd` (default 3; a 6-minute video cost US$1.12 on 2026-11-30). The output must lie outside the pack: videos and what is made from them stay in `fixtures/`. Exit code: 0 passes the check, 1 error, 4 budget |
+| `uv run ap blueprint revise fixtures/pokopia/blueprints/v.yaml "make the roof one layer lower" --pack game_packs/pokopia` | Have the model change a blueprint given as operations, as one sentence asks; rewrites the file (or `-o OTHER`) and checks it. Same spending limit |
 | `scripts/win ap pad --port COM4 press A` | Drive the gamepad by hand: `press`, `hold`, `stick`, `release-all`, `info`; `--port dummy` prints what would be sent |
 | `scripts/win ap soak --port COM4 --seq DPAD_RIGHT,DPAD_LEFT --cycles 100` | Press a sequence many times and check on the capture that every press changed the picture and every cycle returned to its start; failures are saved under `runs/` |
 | `scripts/win ap template --image shot.png --name STATE --states-file fixtures/m2/states.yaml` | Cut a template out of a screenshot (drag a box, or pass `--roi x,y,w,h`) and add the state to a states file; `--kind black` adds a black-screen state |
@@ -66,6 +69,7 @@ The installer refuses to run under the default execution policy; `-ExecutionPoli
 | `scripts/win ap latency --port COM4 --button DPAD_RIGHT --undo DPAD_LEFT --n 30` | Measure the time from a button press to the first changed frame (p50/p90/max) |
 | `scripts/win --group hw ap pad --port COM4 selftest` | Check every button, the hold times and the watchdog by reading the reports back over USB (both board ports plugged into the PC) |
 | `scripts/win ap play --pack game_packs/pokopia --port COM4 --goal "…"` | Let the model pursue a goal through a game pack; F12 stops it. `--dummy` instead of `--port` records inputs without a gamepad, `--max-usd N` and `--model ID` override `config/agent.yaml`. Exit code: 0 done, 1 error, 3 emergency stop, 4 budget |
+| `scripts/win ap routine --pack game_packs/pokopia --port COM4 "build blueprint=floor-wall-3" "teardown"` | Run pack routines one after another in one process, with no model: each argument is `name key=value …`, all are parsed before the first runs, a routine that stops ends the run (exit 1) and the pack's `on_stop` routine runs last (`--no-on-stop` leaves it out). `--dummy` instead of `--port` records inputs without a gamepad |
 | `uv run ap lessons list --pack game_packs/pokopia` | List the lesson drafts runs have written; `promote <slug> --chapter <name>` appends one to a guide chapter, `drop <slug>` deletes one |
 
 ## Firmware
@@ -146,7 +150,7 @@ A game pack is a directory (`game_packs/<name>/`) with everything the core knows
 
 **Rebuilding the templates.** Capture each context with `scripts/win ap capture`, then for each one run `scripts/win ap template --image <shot> --name <context> --states-file game_packs/<name>/states.yaml` (the template is saved in `templates/` beside the states file) and pick a part of the picture that is fixed in that context (a button-hint bar or a menu frame, not scenery). Check with `ap classify --expect-from-dirname`. A pack whose templates are missing fails to load with a message naming the file.
 
-**The API key.** `ap play` reads `ANTHROPIC_API_KEY` from the environment, else from `.env` in the working directory (gitignored; `.env.example` is the template). The value is never printed or logged.
+**The API key.** `ap play` and the model-written `ap blueprint` actions read `ANTHROPIC_API_KEY` from the environment, else from `.env` in the working directory (gitignored; `.env.example` is the template). The value is never printed or logged.
 
 **Memory** lives in `memory/<pack name>/` (gitignored): `notes.md` (progress notes, at most `notes_limit` characters, replaced whole) and `lessons/<slug>.md` (drafts). The model can write drafts but cannot promote them; `ap lessons promote` refuses a draft that never worked in use unless `--unverified` is given.
 
@@ -304,6 +308,126 @@ What the numbers say:
 **Offline check of reading a picture** (`fixtures/pokopia/vis_eval.py`, local): 25 questions with known answers on 8 screenshots (item name and counts in the bag, colour and side of the placement preview, prompts, form, dialog text), one pass per setting. Opus 5.5: 25, 24, 24 right at 1280, 960, 640 wide. Sonnet 5.5: 24, 24, 21. Haiku 5.5: 23, 21, 19, with the side of the preview wrong at every width.
 
 The goals, to run the same tasks again: "Place a row of three 草原的草皮 blocks … using only the single-input tools: look, press, hold_stick, combo, read_guide. Do not call any routine tool. Human form only …", then the same with "a wall three blocks wide and two layers high" and "a square ring … 3 by 3 cells with the middle cell left empty"; each ends with reading the count in the bag.
+
+## Positioning experiments for plan C (2026-12-04, daylight)
+
+Run on the console with fixed inputs and no model calls (local scripts under `fixtures/pokopia/c/`), in human form on flat grass. One 3 wide, 2 high wall of 草原的草皮 was built and taken down; the bag read 99 before and after and nothing was left standing.
+
+- **The top-down camera is a map.** Pitch 0 (`hold_stick R y=-1 ms=1500`) looks straight down: the grid is level on screen, a ground cell is about 117 px, and the picture covers about 16 by 9 cells. The top of a block 2 layers up is about 137 px per cell, so higher layers look bigger and lean away from the middle of the picture.
+- **A `ZL` step is one cell, every time.** 34 steps (5 east and back, 3 north and back, an 18-step loop around the wall), measured from one top-down picture to the next as the character's move minus the ground's move (phase correlation with the character blanked out): every step 0.95 to 1.00 cell, except the first step in a new direction, which reads 1.05 to 1.19 because the measured point is the hair, and the hair swings. Each closed path ended 0.02 to 0.10 cell from its start. No step was lost.
+- **The camera does not keep the character at one place on the screen** (it lags by up to a cell), so the character's screen position alone says nothing; the ground has to be measured as well. Phase correlation between two pictures more than about 3 cells apart gives a wrong answer; chain neighbouring pictures.
+- **Four views around the building:** `hold_stick R x=1 ms=950` four times at the mid pitch gives the four sides. Standing right beside a wall, the view from the wall's far side is filled by the wall itself; step back first.
+- **Four quarter turns do not add up to a full turn**: afterwards the grid was 16.6 degrees off. A closed loop under the top-down camera squared it in two pushes (149 ms, then 40 ms, ending at 0.0): read the angle of the long straight edges, push the right stick about 9 ms per degree towards the tilt, read again. It needs straight edges in the picture: with the wall or a block it found 4 to 17, on bare ground with only the wavy edge between grass and sand it found none.
+- **Second session, the same evening (in-game night), five blocks of four kinds placed and taken back, every count as before:**
+  - **Squaring works on bare ground too**, from the border between grass and other ground (colour mask, smoothed, then the same edge reading): 17.9 degrees off, one push of 161 ms, then -0.5. Two to seven edges were found there, so one wrong edge can decide the reading.
+  - **A `ZL` step in Magnet Rise is one cell as well**: a 10-step loop, steps 0.96 to 1.06 cell, closed to 0.05 cell once the first step is left out. That first step also moved the character 0.45 cell along the other axis: `face_away` had slid it off the middle of its cell and the step put it back (seen once).
+  - **In Magnet Rise the top-down picture shows a dashed square on the ground cell in front**, one cell in size: the game's own grid mark.
+  - **From straight above, the top block of each column can be told apart by eye** (時尚石頭地磚, a dark soil block, a cobble block side by side). A block on layer 2 hides the one under it and, being drawn bigger, part of its neighbours. So a layer has to be photographed before the next one goes on. Reading the cells by program or model was not tried.
+  - `place_line` stopped after placing 時尚石頭地磚 with "the item is no longer in its bag cell" although the count had gone from 30 to 29; the other blocks were placed with single presses and checked by the bag counts afterwards.
+  - After four `break_column` calls (each turns the camera to the side and back) the grid was visibly off square again.
+- **Not tried:** steps beside or on blocks, reading the cells of a layer by program, finding the position again from a saved picture of the site after walking with the stick.
+- **Seen again while taking the wall down:** `break_wall` stopped at its first column (the outline was 95 px in the side view), and after the third column's top block the character no longer faced the wall. `ground`, `rise`, `break_column` per column, and `face_away` once, finished it.
+
+## Plan C measurements before the routines (2026-12-04 night)
+
+Console, fixed inputs, no model calls (`fixtures/pokopia/c/m.py`, every step's two pictures kept under `fixtures/pokopia/lab/steps/`). About 330 `ZL` steps. Three blocks of 草原的草皮 were placed and taken back; the bag read 99 before and after, its 23 cells on page 4 were compared one by one with the first picture, three 原味沙拉 were eaten.
+
+Sureness in this table is the response of one phase correlation over the whole picture, the measure used that night; it was replaced the next day (see the end of this section).
+
+| Asked | Measured | Verdict |
+| --- | --- | --- |
+| A turn in place keeps the character in its cell (under 0.5 cell off the middle), and the next step ends within 0.15 cell of a cell's middle; four directions, both forms | Quarter turns (60 ms push): slide 0.26 to 0.40 cell (human), 0.24 to 0.44 (Magnet Rise); after the next steps 0.01 to 0.12 cell off (human), 0.00 to 0.09 (Magnet Rise). A half turn does not finish in 60 ms (it ended 90 or 135 degrees short) and slid 0.51 and 0.54 | passes for quarter turns; a half turn is done as two quarter turns |
+| A blocked step reads under 0.3 cell, a normal one 0.85 to 1.2, nothing between; beside blocks the match is at least half as sure as on open ground | Against a placed block 0.03 to 0.14; against raised terrain 0.23 to 0.27 on the first try, then 0.00 to 0.09. Normal steps 0.85 to 1.09 (beside the blocks 0.98 to 1.04). Sureness beside blocks 0.43 to 0.77, open ground 0.07 to 0.98 | passes, with the two exceptions below |
+| 32 steps, each 0.85 to 1.2, back at the start within 0.25 cell | 0.87 to 1.08; ended (-0.06, 0.00) from the start picture. Two earlier loops ran into terrain (see below) | passes on the third route |
+| Walk back to the origin: under 0.25 cell three times, a walk one step short reads 0.75 to 1.25; again with three blocks nearby | Without blocks 0.04, 0.13, 0.03 and 1.13; with blocks 0.01, 0.04, 0.04 and 1.02 | passes |
+| Magnet Rise: squared within 6 rounds to 0.7 degrees, three times; the character found in 10 day and 10 night top-down pictures, within 30 px | From -27.6, about 45 and +19.4 degrees: 3, 5 and 3 readings. Found in 36 + 75 human and 11 + 14 Magnet Rise pictures (day + night), every sampled one inside the 30 px circle | passes at ground level |
+| Bag label: the same name alike in columns 1, 5, 10 and its own, day and night; six names all unlike, with a gap | 草原的草皮 in columns 1, 4, 5, 10 and three daylight pictures: 0.996 to 1.000. Ten names, 45 pairs: at most 0.351 (草原的草皮 against 山岳的草皮). Sweeping the page with an empty hand and closing with B left the hand empty and the bag unchanged | passes |
+
+What the numbers rest on, and what they do not cover:
+
+- **The head is not the cell.** What stands above the ground is drawn further from the middle of the screen. Dividing the character's move on screen by 1.14 (human, the hair) or 1.10 (Magnet Rise) before subtracting the ground's move took the spread of a step from 5.4 px to 2.2 px and removed errors of up to 0.17 cell in comparisons against a reference picture. `position.HEAD`.
+- **An item in the human form's hand hides half the hair** (it is carried over the head) and moves the reading 0.24 cell south. Two pictures compared must both have, or both lack, an item in hand.
+- **Risen in Magnet Rise the form looks different from above** (a white dome) and was not found. Measure at ground level.
+- **The camera stays where the last step left it**, so the character sits up to 140 px off the middle. Coming back to a cell by the same last step as when its reference picture was taken gives the same screen position; the origin check does that.
+- **Exception 1: one step that did happen read 0.04** with a sureness of -0.04 (on open ground, cause not found, not reproduced in six passes over the same cell). A blocked step reads as low but with a sureness of 0.68 or more, because the picture barely changes. So a low reading counts as blocked only when the match is sure; otherwise the position is unknown and the routine must stop.
+- **Exception 2: the step after a blocked one** reads 1.25 to 1.29 (or its neighbour 0.79): the character had moved 0.23 to 0.27 cell into the obstacle and the next step takes it back to a cell's middle. The slide of a turn does the same. The routines keep the offset from the middle and expect the next step to cancel it.
+- **A step is not always free:** this ground ends 7 cells east and 5 or 6 cells north of where the walks began, and the two first loops stopped being loops there. The readings added up to where the character really was both times.
+- **The right stick below about 0.5 does not turn the camera;** at 0.55 to 0.6 it turns at half speed (about 50 degrees a second, 30 ms for 1.7 degrees), at 1.0 about 110. At full deflection the shortest push already turns 2 to 4 degrees, which made the first squaring loop swing between +2 and -2. Small angles are corrected at 0.6.
+- **Opening the bag with an item in hand puts the item back**: after B the hand is empty. Opened that way, the cursor starts on that item, so it can be taken again.
+- **Swapping two bag cells:** X lifts the stack, X on another cell swaps (the other stack is now lifted), Y on the emptied cell puts all of it down (A puts down one). No label is shown while a stack is lifted.
+- **There are two stacks of 草原的草皮** on page 4 (row 1, columns 4 and 5); a name does not identify a cell.
+- `break_column` needs the mid view; called under the top-down camera it finds no outline.
+- **The ground's move is now a vote of patches** (2026-12-05). The same misreading came back with the pictures saved: the step had happened, the whole-picture match answered "no move". Two things answer that way: the wide soft shadow the character carries, which stays put on screen, and, in another step, lower ground and water further out, which move less (92 px where the character's ground moved 115). `position.ground_shift` now matches the fine texture of 160 px patches in a ring around the character and takes the move most of them agree on; its sureness is the share that agree. The 86 saved steps replayed: 85 real steps 0.85 to 1.08 with 0.45 to 1.00 agreeing, the one step where the dozing character did not move 0.06 with 1.00.
+
+## M5 plan C acceptance (2026-12-05, night)
+
+Four blocks at four given cells of a grid marked on open ground, two kinds alternating: stand on (0, 0) facing north for 草原的草皮 on (0, 1); (2, 0) north for 時尚石頭地磚 on (2, 1); (3, 2) west for 草原的草皮 on (2, 2); (0, 3) south for 時尚石頭地磚 on (0, 2); then walk to (4, 0) and check the position against the origin's picture.
+
+| Run | Result |
+| --- | --- |
+| Fixed sequence of routines, no model, Magnet Rise | All four placed (each counted in the bag); `check_position` read (-0.05, -0.12) cell. The top-down picture shows the four blocks on the four cells, kinds as asked (judged by the owner) |
+| `ap play` with the same task as its goal, human form, limit US$1 | 11 model calls, US$0.12; no routine stopped; `check_position` read (0.00, +0.09). The top-down picture shows the same four blocks. The model, looking at its own slanted screenshot afterwards, reported the two rear blocks as lying on top of the two front ones: it took depth for height. The build was right, its reading was not |
+| Taking it down, with `mark_origin`, `walk_to` and `break_column` | Four broken; `check_position` (+0.08, +0.08); the bag reads 草原的草皮 99 and 時尚石頭地磚 30 again, and the 23 cells of page 4 show the same items as before the first test |
+
+What it took to get there (each was a stop, not a wrong cell):
+
+- First fixed run stopped after the second block: the highlights of the blue tile just placed were taken for the Magnet Rise form. Fixed in `position.character` (the form's patch is paler).
+- Second: squaring found one edge after a push and stopped. `position.tilt` now reads block edges and the grass border together (11 to 28 edges where it had 2 to 9).
+- Third: after `face w` the character stood 0.39 cell towards the cell it then filled; the block pushed it back out and the next step read 0.58 cell off the expected. `face` now steps away and back after turning, so the character stands on the middle of its cell before anything is placed.
+- A run was cut by the emergency stop (F12 seen down); nothing wrong in the game, started over.
+- First model run (6 calls, US$0.08) stopped at `face w`, as told, and reported it: with the last block still in the human form's hand the turn's slide read (+0.07, +0.24). `face` now puts the item away first.
+- Magnet Rise costs PP all the time: a full gauge lasted about 6 minutes of this work, and the game refuses Y at zero. 19 原味沙拉 were eaten over the night.
+
+Model spend of plan C: US$0.20 in two runs.
+
+Still open after plan C: the human form's facing has no check on the picture; a block of the character's colour beside it; names one character apart; a longer run on the console with the new ground measurement (86 saved steps replayed, about 120 new steps walked since; the stops among them had the causes listed above).
+
+## Plan D measurements (2026-12-05, afternoon to night)
+
+Console, fixed inputs, no model calls (local scripts under `fixtures/pokopia/d/`, pictures and `results.jsonl` under `fixtures/pokopia/lab/d/`). Blocks: 時尚石頭地磚 (T) and 草原的草皮 (G). After every round the bag read T 70 and G 99, 99, 3 again.
+
+| # | Asked | Measured | Verdict |
+| --- | --- | --- | --- |
+| 1 | The 9 by 8 site (x −1 to 7, y 0 to 7): 72 steps, none blocked; `check_position` under 0.25 cell | 72 steps with `ap routine`, none blocked, none stopped; `check_position` (−0.03, +0.02). 4 min 18 s | pass |
+| 2 | Stacking in the human form: every count changes, what appeared is within 0.5 cell of the target; T on ground, G on T, T on G seen every time | 63 blocks (north 25, south 20, west 11, east 7), every count changed, every block seen. Furthest from the target: north 0.22, east 0.17, west 0.16, south 0.25 cell. One south reading on layer 3 was 0.93: the camera had moved a cell between the two pictures; with the first picture laid on the second by the ground's shift it read inside the cell. T on ground 21 of 21, G on T 15 of 15, T on G 15 of 15. Pitch 650 for layers 1 and 2, 1350 for layer 3 (at 1200 there was no preview). G on ground and a kind on itself were not measured | pass; those combinations are refused |
+| 3 | Breaking, four facings: each layer broken in its own step with a pick-up note; no prompt on an empty layer, a prompt on every block | Aimed at an empty layer (1 to 4) the `Y` 破壞 prompt never showed, 61 of 61; aimed at a block it always did, 42 of 42. The dashed outline did not separate the two (heights 1, 70, 146 to 307 px on a block; 77, 159, 262, 274 px on empty ground), so it is not used. 54 blocks broken, each in its own step and with its note, no other column or layer touched | pass, on the prompt alone (agreed by the owner) |
+| 4 | Beside a structure: steps along it 0.85 to 1.2 cell, a step at it under 0.3; a push toward a block slides under 0.2; a solid 3 by 3 by 3 pile comes down block by block | Steps along the pile within range, none stopped; a step at a block under 0.3 (the rule reads the end point, 3f99dd7). 13 pushes toward a block slid at most 0.09 cell (one earlier push 0.17). The 27 blocks of the pile each broke in their own step, every emptied cell could be walked into | pass (human form only; Magnet Rise does not walk) |
+| 5 | Origin check beside a structure: three times under 0.25 cell; one step short reads 0.75 to 1.25 | (+0.03, +0.03), (+0.03, +0.03), (+0.01, +0.02); one step short read (+1.01, +0.02) and stopped | pass (human form; the Magnet Rise form is no longer walked in) |
+| 6 | Transforming on the stand: under 0.4 cell between the human pictures before and after, and the emptied cell can be walked into | 9 columns: at most 0.29 cell; all 9 walked into | pass |
+| 7 | One 原味沙拉 fills the gauge; a full gauge takes down 3 columns of 3 with 3 transforms, twice | One portion filled it, twice. A full gauge did 9 blocks with 3 transforms, twice. The gauge fell 0.16 to 0.46 at each `magnet_off`. With the gauge empty `Y` gives no pick-up note and the block stays; `magnet_off`, one portion, `magnet_on` and the same layer again worked. By night the gauge reading is useless (1.39 to 2.68 of a full one) | pass |
+| 8 | Layer pictures show every top face; four side views stay square | From the stand south of the footprint the back row's third layer is cut off by the top of the screen; from the middle stand east (5, 3) and west (1, 3) all 9 top faces are inside the picture. Four 950 ms turns left the grid 16.4 degrees off; `square` brought it to 0.0 in 3 rounds | pass with pictures from east and west, squared after each turn (agreed by the owner) |
+| 9 | A killed process: between two steps the character has not moved; at the moment a step is sent it has moved 0 or 1 cell; while placing, the log's last line tells whether the block is there; while breaking, the process can be started again and the layer told present or gone | Walking, 9 kills (3 between steps, 3 at the step, 3 at 0.03, 0.08 and 0.15 s after it was sent): the character moved 0.00 to 0.03 cell, the context stayed `explore`, `check_position` afterwards (+0.05, +0.08). Placing, 9 kills: before `A` no block (3 of 3), after `A` and with the bag open a block (6 of 6); `leave` got back to `explore` 9 of 9. Breaking, 6 kills of the real `teardown` (3 right at the `breaking` line, 3 about 2.5 s after it): every new process changed back from Magnet Rise, passed the origin check (at most 0.11 cell) and went on; a layer whose last line was `breaking` was aimed at again and broken when the prompt showed. All 10 blocks of that build came back and the counts matched | pass |
+
+**Constants taken from this**, all in `game_packs/pokopia/routines.py` and `position.py`: `SEEN_ON` = T on ground, G on T, T on G; `FACINGS` = n, e, s, w for both placing and breaking; `REACH` = 3; `PLACE_PITCH` = 650, 650, 1350; `AIM` (layer → rises from the ground, pitch) = 1 → (1, 350), 2 → (2, 650), 3 → (3, 650), 4 → (4, 650); `YAW` = right for 950 ms facing north or south, none facing east or west; `PP_LOW` = 0.3; `RAISED` (how much further from the screen's middle a top face on layer 1, 2, 3 is drawn) = 1.06, 1.16, 1.28; `LANDED_OFF` = 0.5, `PUSH_SLIDE` = 0.2, `STAND_SLIDE` = 0.4.
+
+Other things seen:
+
+- **A rise is hardly seen at night.** `_ascend` asks for 0.04 of the picture to change by more than 40; two rises in front of dark grass read 0.037 and 0.009. Counting changes of more than 15, a rise read 0.23 to 0.45 and hovering at most 0.02. The routine now takes the faint reading too, but only when hovering just before the press read under 0.05 on it.
+- **The Magnet Rise form is not found from straight above on sand in evening light**, so teardown walks in the human form and transforms on the stand.
+- **Evening light**: the bag's name label and the grass mask needed wider colour ranges (3f99dd7).
+- **One step onto open ground did not move** (20:38, first step of a new process; three further tries moved). The character was where it had been, so walking inside `build` and `teardown` sends such a step once more.
+- **A process killed while the camera is turned leaves it turned.** Aiming at a column north or south turns the camera a quarter to the right and back; killed in between, the camera stays there and every direction sent afterwards is a quarter off. This is how the first kill trials lost the site's origin (the blocks were found on top-down pictures and taken down, the bag read 70 and 99, 99, 3, and a new origin was marked). `build` and `teardown` now write every quarter turn into the log (`camera`, with how many quarters to the right it stands) and a new process turns it back first. `position.quarter` reads the same from two top-down pictures of one cell (the ground's layout laid on itself in the four ways): on eight pictures the right way scored 0.86 to 0.98 and the best wrong way 0.77; on ground that looks the same from every side it says nothing and the log decides.
+- Timings with the measuring scripts: about 26 s to place a block, 75 s to take down a column of one, 130 s a column of three.
+
+## M5 plan D acceptance (2026-12-05, night)
+
+On the console, at night in the game, on the 9 by 8 site of the measurements above. The blueprints are `floor-wall-3` (15 blocks) and `floor-wall-5` (35 blocks) in `game_packs/pokopia/blueprints/`. Logs and pictures of every run are under `runs/build/` (local only). After every run the bag read 時尚石頭地磚 70 and 草原的草皮 99, 99, 3.
+
+| Run | Result |
+| --- | --- |
+| `ap routine "build blueprint=floor-wall-3" "teardown"`, no model | 15 placed, each counted and seen on its cell; origin check after each layer at most (+0.05, +0.14). 15 broken, each with its note; all 9 columns `emptied` with k = 1, 1, 3, 3, 1, 1, 1, 1, 3; both count marks as before the build. 1310 s (build 667 s), no model calls |
+| The same build killed at the 11th `placing` line (second layer), then `teardown` in new processes, killed 6 more times at or just after a `breaking` line | 10 blocks had been placed, (3, 4, 2) was pending. All 7 new processes passed the origin check (at most 0.11 cell). 10 broken; 9 columns `emptied`, k equal to the blocks placed in each, the pending cell `absent`; count marks as before |
+| Three builds of a single block killed with the camera turned 1, 2 and 3 quarters for the side views, each followed by `teardown` in a new process | The camera was turned back each time (`restored` 1, 2, 3), the origin check read at most (+0.06, +0.05), the block came back, count marks as before |
+| `ap play --max-usd 1`, goal: build `floor-wall-3`, report the picture folder, take it down; only `build`, `teardown`, `where`, `look` | 6 model calls, US$0.0932. `build` placed 15. The model's first `teardown` stopped at column (3, 4) layer 2 with "nothing is targeted" on a block that was there (the pitch was not being set again for each aim; fixed, see below), its second at a walk step measured under the camera the aim had left. The model reported both and finished. A `teardown` in a new process, after one step back onto the logged cell, took the rest: 15 broken, 9 columns `emptied`, count marks as before |
+| `ap routine "build blueprint=floor-wall-5" "teardown"`, no model | `build` placed 35 in 1140 s; origin check after each layer at most (+0.05, +0.10). `teardown` had emptied 4 columns when the owner's emergency stop ended the process at 1388 s. A `teardown` in a new process passed the origin check at (+0.01, +0.07) and took the other 21 columns in 1521 s. In all 35 broken, 25 columns `emptied` (20 with k = 1, the 5 of the wall with k = 3), count marks as before; 2909 s of running (48 min 29 s), no model calls |
+
+The layer pictures of both blueprints were sent to the owner, who judges them against the blueprint (spec section 6); nothing here reads a layer back by program.
+
+Found on the way, all fixed and under test:
+
+- A `teardown` called again in the same process after a stop walked under the camera the aim had left; it now squares the camera first, as a new process does.
+- Aiming at three layers running without setting the pitch again found nothing targeted on a block that was there; the pitch is set for every aim again.
+- On ground that looks the same from every side the picture cannot tell how the camera is turned; the log of the turns decides there.
 
 ## Easy to forget
 
