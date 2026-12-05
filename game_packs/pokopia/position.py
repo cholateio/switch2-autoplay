@@ -166,3 +166,104 @@ def moved(a: np.ndarray, b: np.ndarray, form: str) -> tuple[float, float, float]
     east = ((after[0] - before[0]) / HEAD[form] - dx) / CELL
     north = -((after[1] - before[1]) / HEAD[form] - dy) / CELL
     return east, north, response
+
+
+# How much further from the middle of the screen the top of a block on layer
+# 1, 2, 3 is drawn than the ground cell under it (2026-12-05, 63 blocks).
+RAISED = {1: 1.06, 2: 1.16, 3: 1.28}
+REACH_PX = 320
+APPEARED = 5000
+
+
+def landed(
+    before: np.ndarray, after: np.ndarray, form: str, layer: int = 1
+) -> tuple[float, float] | None:
+    """Where the block that appeared between two top-down pictures is, in
+    cells (east, north) from the character's cell; `layer` is the layer it
+    was placed on. It is the largest patch whose colour changed within
+    REACH_PX of the character: brightness is left out, because the block's
+    shadow and passing cloud shadows change it as much. None when nothing
+    that large changed, or the character is not found."""
+    at = character(after, form)
+    if at is None:
+        return None
+    # Changing the pitch and back can leave the camera a whole cell away
+    # (seen facing south): the first picture is laid on the second.
+    dx, dy, sure = ground_shift(before, after, form)
+    if sure > 0 and max(abs(dx), abs(dy)) > 2:
+        shift = np.float32([[1, 0, dx], [0, 1, dy]])
+        size = (before.shape[1], before.shape[0])
+        before = cv2.warpAffine(before, shift, size, borderMode=cv2.BORDER_REPLICATE)
+    lab_a = cv2.cvtColor(before, cv2.COLOR_BGR2LAB).astype(np.int16)
+    lab_b = cv2.cvtColor(after, cv2.COLOR_BGR2LAB).astype(np.int16)
+    mask = (np.abs(lab_a[..., 1:] - lab_b[..., 1:]).max(axis=2) > 18).astype(np.uint8)
+    near = np.zeros_like(mask)
+    x0, x1 = int(max(0, at[0] - REACH_PX)), int(min(1920, at[0] + REACH_PX))
+    y0, y1 = int(max(0, at[1] - REACH_PX)), int(min(1000, at[1] + REACH_PX))
+    near[y0:y1, x0:x1] = 1
+    mask &= near
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8))
+    count, _, stats, centres = cv2.connectedComponentsWithStats(mask)
+    best = None
+    for i in range(1, count):
+        area = stats[i, cv2.CC_STAT_AREA]
+        if area >= APPEARED and (best is None or area > stats[best, cv2.CC_STAT_AREA]):
+            best = i
+    if best is None:
+        return None
+    cx, cy = centres[best]
+    # The block's top and the character's head are both drawn further from
+    # the middle of the screen than the ground cells under them.
+    gx, gy = 960 + (cx - 960) / RAISED[layer], 540 + (cy - 540) / RAISED[layer]
+    px, py = 960 + (at[0] - 960) / HEAD[form], 540 + (at[1] - 540) / HEAD[form]
+    return (gx - px) / CELL, -(gy - py) / CELL
+
+
+QUARTER_SIDE = 150
+QUARTER_REACH = 24
+QUARTER_SURE = 0.85
+QUARTER_CLEAR = 0.08
+
+
+def _layout(bgr: np.ndarray) -> np.ndarray:
+    """Where grass is, in the middle square of a top-down picture, small."""
+    hsv = cv2.cvtColor(bgr[90:990, 510:1410], cv2.COLOR_BGR2HSV)
+    grass = (cv2.inRange(hsv, (35, 60, 40), (85, 255, 255)) > 0).astype(np.float32)
+    return cv2.resize(grass, (QUARTER_SIDE, QUARTER_SIDE), interpolation=cv2.INTER_AREA)
+
+
+def quarter(before: np.ndarray, after: np.ndarray) -> int | None:
+    """How many quarter turns to the right the camera made between two
+    top-down pictures taken on the same cell: 0 to 3. The layouts of grass
+    and other ground are laid on each other in the four ways, the camera
+    allowed to lag a cell; None when no way is clearly the best (plain
+    ground looks the same from every side). Measured 2026-12-05 on eight
+    pictures: the right way 0.86 to 0.98, the best wrong way at most 0.77."""
+    side = QUARTER_SIDE
+    weight = np.ones((side, side), np.float32)
+    cv2.circle(weight, (side // 2, side // 2), 28, 0, -1)
+    first, second = _layout(before), _layout(after)
+    scores = []
+    for turns in range(4):
+        # A camera turned right shows the ground turned left.
+        turned = np.ascontiguousarray(np.rot90(second, (4 - turns) % 4))
+        best = 0.0
+        for dx in range(-QUARTER_REACH, QUARTER_REACH + 1, 2):
+            for dy in range(-QUARTER_REACH, QUARTER_REACH + 1, 2):
+                x0, x1 = max(0, dx), min(side, side + dx)
+                y0, y1 = max(0, dy), min(side, side + dy)
+                seen = (
+                    weight[y0:y1, x0:x1] * weight[y0 - dy : y1 - dy, x0 - dx : x1 - dx]
+                )
+                apart = np.abs(
+                    first[y0:y1, x0:x1] - turned[y0 - dy : y1 - dy, x0 - dx : x1 - dx]
+                )
+                best = max(best, 1.0 - float((apart * seen).sum() / seen.sum()))
+        scores.append(best)
+    order = sorted(range(4), key=lambda turns: scores[turns], reverse=True)
+    if scores[order[0]] < QUARTER_SURE:
+        return None
+    if scores[order[0]] - scores[order[1]] < QUARTER_CLEAR:
+        return None
+    return order[0]

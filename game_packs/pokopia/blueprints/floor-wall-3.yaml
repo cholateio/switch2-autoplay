@@ -1,0 +1,10 @@
+name: floor-wall-3
+size: {width: 3, depth: 3, layers: 3}
+axes: {row0: back, col0: left, layer0: bottom}
+palette:
+  T: 時尚石頭地磚
+  G: 草原的草皮
+layers:
+  - rows: [TTT, TTT, TTT]
+  - rows: [GGG, "...", "..."]
+  - rows: [TTT, "...", "..."]

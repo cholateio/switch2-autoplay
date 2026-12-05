@@ -10,6 +10,7 @@ guide:
     - {name: camera, file: guide/camera.md, summary: "擺放或破壞前必讀：目標是哪一格、第幾層，五種固定視角，看不見時怎麼辦"}
     - {name: placement, file: guide/placement.md, summary: "人形放方塊和物品：走位、轉向、牆、圍牆、屋簷、掛壁飾；先讀 camera"}
     - {name: magnet, file: guide/magnet.md, summary: "電磁飄浮：變身與解除、蓋高牆、一次放 4 或 9 塊、拆除、PP 與補充；先讀 camera"}
+    - {name: build, file: guide/build.md, summary: "照藍圖蓋和拆：只呼叫 build、teardown；停下後只能 teardown；照片在哪"}
 states_file: states.yaml
 forbidden:
   "*": [HOME, CAPTURE]

@@ -129,13 +129,16 @@ def outline(bgr: np.ndarray) -> tuple[int, int, int, int] | None:
 
 
 def changed_fraction(
-    before: np.ndarray, after: np.ndarray, roi: tuple[int, int, int, int] = FRONT_ROI
+    before: np.ndarray,
+    after: np.ndarray,
+    roi: tuple[int, int, int, int] = FRONT_ROI,
+    over: int = 40,
 ) -> float:
-    """The share of pixels in `roi` that changed strongly. Measured in the mid
-    view: a placed block 0.09 to 0.15, a press that placed nothing or just
-    waiting at most 0.03."""
+    """The share of pixels in `roi` that changed by more than `over`. Measured
+    in the mid view at 40: a placed block 0.09 to 0.15, a press that placed
+    nothing or just waiting at most 0.03."""
     diff = np.abs(_crop(before, roi).astype(np.int16) - _crop(after, roi)).max(axis=2)
-    return float((diff > 40).mean())
+    return float((diff > over).mean())
 
 
 def count_mark(bgr: np.ndarray, cell: tuple[int, int]) -> np.ndarray:
