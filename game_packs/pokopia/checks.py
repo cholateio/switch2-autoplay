@@ -234,17 +234,21 @@ def bag_label(bgr: np.ndarray) -> np.ndarray | None:
     left = max(0, x - LABEL_REACH)
     area = bgr[y - 160 : y - 50, left : x + LABEL_REACH]
     hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
-    border = cv2.inRange(hsv, np.array((8, 90, 200)), np.array((26, 255, 255)))
-    count, _, stats, _ = cv2.connectedComponentsWithStats(border)
+    # The bubble is found by its white inside. Its orange border has the hue
+    # of sand and of grass in evening light, and ran into both.
+    white = cv2.inRange(hsv, np.array((0, 0, 235)), np.array((180, 40, 255)))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(white)
     bubble = None
     for i in range(1, count):
-        _, _, w, h, _ = stats[i]
-        if w >= 90 and 50 <= h <= 95 and (bubble is None or w > stats[bubble][2]):
+        _, top, w, h, _ = stats[i]
+        if top + h >= area.shape[0] - 2:
+            continue
+        if w >= 78 and 40 <= h <= 80 and (bubble is None or w > stats[bubble][2]):
             bubble = i
     if bubble is None:
         return None
-    bx, by, bw, _, _ = stats[bubble]
-    inside = area[by + 8 : by + 56, bx + 12 : bx + bw - 12]
+    bx, by, bw, bh, _ = stats[bubble]
+    inside = area[by + 2 : by + min(bh, 52), bx + 6 : bx + bw - 6]
     dark = (cv2.cvtColor(inside, cv2.COLOR_BGR2GRAY) < 140).astype(np.uint8)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(dark)
     for i in range(1, count):

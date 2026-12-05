@@ -20,6 +20,7 @@ COLOURS = {
     "magnet": ((95, 40, 180), (130, 200, 255)),
 }
 SMALLEST = 600
+GRASS_HUE = 27
 # The Magnet Rise form is pale (mean saturation 52 to 96 over its patch); the
 # highlights of a blue stone tile beside it pass the range above but are
 # deeper (122 to 147) and were taken for it once.
@@ -56,7 +57,9 @@ def tilt(top: np.ndarray) -> tuple[float, int] | None:
         cv2.Canny(grey, 40, 120), 1, np.pi / 720, 60, minLineLength=100, maxLineGap=10
     )
     hsv = cv2.cvtColor(area, cv2.COLOR_BGR2HSV)
-    grass = cv2.inRange(hsv, np.array((35, 40, 40)), np.array((90, 255, 255)))
+    # Grass is hue 35 and up by day and 28 to 35 in evening light, where sand
+    # is 16 to 22; without the border, a block's long shadow led the reading.
+    grass = cv2.inRange(hsv, np.array((GRASS_HUE, 40, 40)), np.array((90, 255, 255)))
     # The border is wavy at the scale of a few pixels; only its run matters.
     kernel = np.ones((25, 25), np.uint8)
     grass = cv2.morphologyEx(grass, cv2.MORPH_OPEN, kernel)

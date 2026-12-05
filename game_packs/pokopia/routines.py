@@ -819,7 +819,11 @@ def _step(hands, direction: str, form: str, step: str, loose: bool = False) -> N
             )
         _place.x, _place.y, _place.off = _place.x + dx, _place.y + dy, [0.0, 0.0]
         return
-    if max(abs(east), abs(north)) < BLOCKED and sure >= BLOCKED_SURE:
+    # Off the middle and away from what blocks it, the character first covers
+    # that distance (0.45 cell read once): blocked is ending inside its cell.
+    ended = (_place.off[0] + east) * dx + (_place.off[1] + north) * dy
+    across = abs(east * dy) + abs(north * dx)
+    if ended < BLOCKED and across <= STEP_OFF and sure >= BLOCKED_SURE:
         _place.off = [_place.off[0] + east, _place.off[1] + north]
         raise _Blocked(
             f"blocked: the step {direction} moved {along:.2f} cell. Still on "
