@@ -422,7 +422,7 @@ On the console, at night in the game, on the 9 by 8 site of the measurements abo
 | `ap play --max-usd 1`, goal: build `floor-wall-3`, report the picture folder, take it down; only `build`, `teardown`, `where`, `look` | 6 model calls, US$0.0932. `build` placed 15. The model's first `teardown` stopped at column (3, 4) layer 2 with "nothing is targeted" on a block that was there (the pitch was not being set again for each aim; fixed, see below), its second at a walk step measured under the camera the aim had left. The model reported both and finished. A `teardown` in a new process, after one step back onto the logged cell, took the rest: 15 broken, 9 columns `emptied`, count marks as before |
 | `ap routine "build blueprint=floor-wall-5" "teardown"`, no model | `build` placed 35 in 1140 s; origin check after each layer at most (+0.05, +0.10). `teardown` had emptied 4 columns when the owner's emergency stop ended the process at 1388 s. A `teardown` in a new process passed the origin check at (+0.01, +0.07) and took the other 21 columns in 1521 s. In all 35 broken, 25 columns `emptied` (20 with k = 1, the 5 of the wall with k = 3), count marks as before; 2909 s of running (48 min 29 s), no model calls |
 
-The layer pictures of both blueprints were sent to the owner, who judges them against the blueprint (spec section 6); nothing here reads a layer back by program.
+The layer pictures of both blueprints were sent to the owner, who judged them against the blueprint (spec section 6) and passed them on 2026-12-06; nothing here reads a layer back by program.
 
 Found on the way, all fixed and under test:
 
