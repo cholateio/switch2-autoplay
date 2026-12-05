@@ -36,7 +36,7 @@ A machine that gives a model eyes (a capture card) and hands (an ESP32-S3 posing
 - Coordinates and templates use 1920×1080 as the reference resolution and are scaled when the actual resolution differs.
 - Capture never goes through compression or the network; a device source keeps only the latest frame.
 - Every action is "do, then confirm"; no blind macros.
-- Path-type constraints are mirrored in `kit.toml [protected]`; keep the two in sync (one glob per line).
+- Only never-edit paths (any edit is wrong: applied migrations, raw source files) are mirrored in `kit.toml [protected]`, one glob per line; a rule about how to change a file stays prose here.
 
 ## Conventions
 
