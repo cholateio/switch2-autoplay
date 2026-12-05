@@ -105,7 +105,7 @@ game_packs/<game>/   按鍵對照、狀態模板、專用工具、給模型的�
   不是遊戲語意。
 - `actions/`：**做 → 確認**原子操作：`do_until(action, predicate, timeout, retries)`，失敗時存前後 N 幀與原因。
   時序常數（按壓時間、選單間隔、最短維持）集中在 `config/timing.yaml`。
-- `runtime/`：緊急停止（全域快捷鍵 F12 → `release_all` 並停止）；每次執行一個 log 目錄；看門狗心跳執行緒。
+- `runtime/`：緊急停止（全域快捷鍵 Ctrl+Shift+F12（2026-12-06 起；原本是單按 F12，日常操作會誤觸） → `release_all` 並停止）；每次執行一個 log 目錄；看門狗心跳執行緒。
 - `tools/`：`press A`、`hold LSTICK_UP 500ms` 這類 CLI；模板擷取與 ROI 框選工具；延遲量測工具（按下到畫面變化）。
 
 ### 4.3 agent（Anthropic SDK，Python）

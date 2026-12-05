@@ -11,7 +11,7 @@ from autoplay.core.controller.base import BUTTON_NAMES, Controller, ControllerEr
 from autoplay.core.controller.serial_backend import SerialController
 from autoplay.core.perception.geometry import ROI, parse_roi
 from autoplay.core.perception.ops import picture_difference
-from autoplay.core.runtime.estop import EmergencyStop, EStop
+from autoplay.core.runtime.estop import HOTKEY, EmergencyStop, EStop
 from autoplay.core.runtime.runlog import RunLog
 
 FRAME_TIMEOUT_S = 1.0
@@ -155,7 +155,7 @@ def _handle(args: argparse.Namespace) -> int:
         except (CaptureError, ControllerError, OSError) as exc:
             print(f"ap soak: {exc}", file=sys.stderr)
             return 1
-        print(f"ap soak: logging to {log.dir}; F12 stops", file=sys.stderr)
+        print(f"ap soak: logging to {log.dir}; {HOTKEY} stops", file=sys.stderr)
         try:
             result = run_soak(
                 pad,
@@ -187,7 +187,7 @@ def register(sub) -> None:
         description=(
             "Each press must change the picture, and each cycle must end on the picture "
             "it started from. Failures are counted and their frames saved under runs/. "
-            "F12 is the emergency stop."
+            "Ctrl+Shift+F12 is the emergency stop."
         ),
     )
     p.add_argument(

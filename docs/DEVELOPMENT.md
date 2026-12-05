@@ -68,7 +68,7 @@ The installer refuses to run under the default execution policy; `-ExecutionPoli
 | `scripts/win ap classify --states-file fixtures/m2/states.yaml --expect-from-dirname fixtures/m2/screens/*` | Print the state each screenshot gets; with `--expect-from-dirname` the folder name is the right answer and a folder that is not a state means "no state" |
 | `scripts/win ap latency --port COM4 --button DPAD_RIGHT --undo DPAD_LEFT --n 30` | Measure the time from a button press to the first changed frame (p50/p90/max) |
 | `scripts/win --group hw ap pad --port COM4 selftest` | Check every button, the hold times and the watchdog by reading the reports back over USB (both board ports plugged into the PC) |
-| `scripts/win ap play --pack game_packs/pokopia --port COM4 --goal "…"` | Let the model pursue a goal through a game pack; F12 stops it. `--dummy` instead of `--port` records inputs without a gamepad, `--max-usd N` and `--model ID` override `config/agent.yaml`. Exit code: 0 done, 1 error, 3 emergency stop, 4 budget |
+| `scripts/win ap play --pack game_packs/pokopia --port COM4 --goal "…"` | Let the model pursue a goal through a game pack; Ctrl+Shift+F12 stops it. `--dummy` instead of `--port` records inputs without a gamepad, `--max-usd N` and `--model ID` override `config/agent.yaml`. Exit code: 0 done, 1 error, 3 emergency stop, 4 budget |
 | `scripts/win ap routine --pack game_packs/pokopia --port COM4 "build blueprint=floor-wall-3" "teardown"` | Run pack routines one after another in one process, with no model: each argument is `name key=value …`, all are parsed before the first runs, a routine that stops ends the run (exit 1) and the pack's `on_stop` routine runs last (`--no-on-stop` leaves it out). `--dummy` instead of `--port` records inputs without a gamepad |
 | `uv run ap lessons list --pack game_packs/pokopia` | List the lesson drafts runs have written; `promote <slug> --chapter <name>` appends one to a guide chapter, `drop <slug>` deletes one |
 
@@ -196,7 +196,8 @@ Run on the owner's Switch 2 with the owner present; pad in the dock, capture car
 The four hold checks ran in the game, where a held stick keeps the picture moving; the picture was judged still when the difference between consecutive frames fell back to its idle level.
 
 - **Soak thresholds.** `ap soak` reduces each frame to 320×180 grey and takes the mean absolute difference. On the HOME menu the smallest real change, the cursor moving one icon in the bottom row, measured 0.33 to 0.37; the same picture taken twice measured 0.07 to 0.11. The defaults, 0.2 for both, sit between. Opening and closing System Settings measured 22.5 to 23.0.
-- **F12 is read by polling the key state** every 20 ms, not by registering a system hot key, because the hot-key registration reserves F12 for debuggers. It worked while the program ran in a terminal started from WSL.
+- **The stop is Ctrl+Shift+F12 since 2026-12-06** (F12 alone before that: the measurements in this file that say "F12" were made with it). A run was ended on 2026-12-05 by an F12 the owner did not mean for it.
+- **The keys are read by polling the key state** every 20 ms, not by registering a system hot key, because the hot-key registration reserves F12 for debuggers. It worked while the program ran in a terminal started from WSL.
 
 ## M2 acceptance (2026-11-21)
 

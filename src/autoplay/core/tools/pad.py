@@ -6,7 +6,7 @@ from collections.abc import Callable
 from autoplay.core.controller.base import BUTTON_NAMES, Controller, ControllerError
 from autoplay.core.controller.dummy import DummyController
 from autoplay.core.controller.serial_backend import SerialController
-from autoplay.core.runtime.estop import EmergencyStop, EStop
+from autoplay.core.runtime.estop import HOTKEY, EmergencyStop, EStop
 
 DUMMY_PORT = "dummy"
 
@@ -68,7 +68,7 @@ def _run_action(pad: Controller, args: argparse.Namespace) -> None:
             print("dummy controller: no device")
     # A dummy has nothing to keep alive; its log is the result.
     if held and not isinstance(pad, DummyController):
-        print("holding; Ctrl-C or F12 releases", file=sys.stderr)
+        print(f"holding; Ctrl-C or {HOTKEY} releases", file=sys.stderr)
         keep_alive(pad, stall=args.stall)
 
 
@@ -90,7 +90,7 @@ def _handle(args: argparse.Namespace) -> int:
     except ControllerError as exc:
         print(f"ap pad: {exc}", file=sys.stderr)
         return 1
-    # F12 releases a held state from any window; a dummy has nothing to stop.
+    # The stop combination releases a held state from any window; a dummy has nothing to stop.
     estop = EStop(hotkey=not isinstance(pad, DummyController))
     pad.attach_estop(estop)
     try:

@@ -18,7 +18,7 @@ from autoplay.core.memory.lessons import LessonStore
 from autoplay.core.memory.notes import ProgressNotes
 from autoplay.core.pack.guard import InputGuard
 from autoplay.core.pack.loader import PackError, load_pack
-from autoplay.core.runtime.estop import EStop
+from autoplay.core.runtime.estop import HOTKEY, EStop
 from autoplay.core.runtime.runlog import RunLog
 from autoplay.core.tools.lessons_cli import MEMORY_ROOT, memory_dir
 
@@ -131,7 +131,7 @@ def _handle(args: argparse.Namespace) -> int:
             log=log,
             estop=estop,
         )
-        print(f"ap play: logging to {log.dir}; F12 stops", file=sys.stderr)
+        print(f"ap play: logging to {log.dir}; {HOTKEY} stops", file=sys.stderr)
         result: RunResult = run_agent(session, args.goal, model)
         log_dir = log.dir
     if result.summary:
@@ -149,7 +149,7 @@ def register(sub) -> None:
         help="let the model pursue a goal in a game, through a game pack",
         description=(
             "Runs the model loop on a game pack until the model finishes, a limit "
-            "is reached or F12 (the emergency stop) is pressed. Exit code: 0 done, "
+            "is reached or Ctrl+Shift+F12 (the emergency stop) is pressed. Exit code: 0 done, "
             "1 error, 3 emergency stop, 4 budget."
         ),
     )

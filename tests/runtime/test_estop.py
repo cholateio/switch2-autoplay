@@ -6,7 +6,7 @@ import pytest
 from autoplay.core.controller.base import ControllerError
 from autoplay.core.controller.dummy import DummyController
 from autoplay.core.controller.types import PadState
-from autoplay.core.runtime.estop import EmergencyStop, EStop
+from autoplay.core.runtime.estop import EmergencyStop, EStop, combination_down
 
 
 def test_trip_sets_the_flag_and_runs_the_callback_once():
@@ -143,3 +143,17 @@ def test_close_stops_watching_the_key():
 def test_no_key_thread_without_a_hotkey():
     EStop(hotkey=False)
     assert not [t for t in threading.enumerate() if t.name == "estop-key"]
+
+
+@pytest.mark.parametrize(
+    ("down", "stops"),
+    [
+        ({0x7B}, False),
+        ({0x11, 0x7B}, False),
+        ({0x10, 0x7B}, False),
+        ({0x11, 0x10}, False),
+        ({0x11, 0x10, 0x7B}, True),
+    ],
+)
+def test_only_the_whole_combination_stops(down, stops):
+    assert combination_down(lambda vk: 0x8000 if vk in down else 0) is stops
