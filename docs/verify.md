@@ -30,7 +30,7 @@ scripts/win ap pad --port COM4 press DPAD_RIGHT     # one press, on the HOME men
 3. `hello.py COM4` prints the firmware's INFO and a PING round trip below 1 ms.
 4. `ap probe` lists `AVerMedia GC551 Video Capture` at 1920×1080, 60 fps.
 5. On the HOME menu the cursor moves one tile to the right. The first press after the console wakes only registers the pad; press once more.
-6. For a change to the agent loop or a game pack: run `scripts/win ap play --pack game_packs/<name> --port COM4 --goal "…" --max-usd 0.5` and watch it. F12 ends the program with exit code 3 and the picture stops moving.
+6. For a change to the agent loop or a game pack: run `scripts/win ap play --pack game_packs/<name> --port COM4 --goal "…" --max-usd 0.5` and watch it. Ctrl+Shift+F12 ends the program with exit code 3 and the picture stops moving.
 
 ## It is wrong if
 

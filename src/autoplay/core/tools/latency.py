@@ -14,7 +14,7 @@ from autoplay.core.capture.factory import open_source
 from autoplay.core.controller.base import BUTTON_NAMES, Controller, ControllerError
 from autoplay.core.controller.serial_backend import SerialController
 from autoplay.core.perception.geometry import ROI, parse_roi
-from autoplay.core.runtime.estop import EmergencyStop, EStop
+from autoplay.core.runtime.estop import HOTKEY, EmergencyStop, EStop
 from autoplay.core.runtime.runlog import RunLog
 from autoplay.core.tools.soak import (
     DEFAULT_CHANGE_THRESHOLD,
@@ -169,7 +169,7 @@ def _handle(args: argparse.Namespace) -> int:
         except (CaptureError, ControllerError, OSError) as exc:
             print(f"ap latency: {exc}", file=sys.stderr)
             return 1
-        print(f"ap latency: logging to {log.dir}; F12 stops", file=sys.stderr)
+        print(f"ap latency: logging to {log.dir}; {HOTKEY} stops", file=sys.stderr)
         try:
             result = run_latency(
                 pad,
@@ -204,7 +204,7 @@ def register(sub) -> None:
             "Holds --button until the picture changes, then presses --undo to go back, "
             "--n times, and prints p50/p90/max in ms. The time runs from the call that "
             "presses the button to the timestamp of the first changed frame, so it "
-            "includes the capture's own delay. F12 is the emergency stop."
+            "includes the capture's own delay. Ctrl+Shift+F12 is the emergency stop."
         ),
     )
     p.add_argument(

@@ -12,7 +12,7 @@ from autoplay.core.pack.guard import InputGuard
 from autoplay.core.pack.hands import Hands
 from autoplay.core.pack.loader import GamePack, PackError, load_pack
 from autoplay.core.pack.routines import Routine, RoutineStopped
-from autoplay.core.runtime.estop import EmergencyStop, EStop
+from autoplay.core.runtime.estop import HOTKEY, EmergencyStop, EStop
 from autoplay.core.runtime.runlog import RunLog
 from autoplay.core.tools.play import EXIT_CODES
 
@@ -84,7 +84,7 @@ def _handle(args: argparse.Namespace) -> int:
         except (CaptureError, ControllerError, OSError) as exc:
             return fail(exc, 1)
         hands = Hands(pack, InputGuard(pack, source, pad, log), pad, source, log)
-        print(f"ap routine: logging to {log.dir}; F12 stops", file=sys.stderr)
+        print(f"ap routine: logging to {log.dir}; {HOTKEY} stops", file=sys.stderr)
         try:
             for routine, arguments in calls:
                 try:
