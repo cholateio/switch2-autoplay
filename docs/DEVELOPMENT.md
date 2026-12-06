@@ -443,6 +443,21 @@ Blueprint `tri` (4 blocks, in `fixtures/`), scripts `fixtures/pokopia/multi.py` 
 | The count check after that teardown | failed on 時尚石頭地磚 although the bag showed 70 before and after: the lettering of the two marks saved that morning lies 1 px beside that of the seven marks saved the night before and of the bag afterwards. Not caused by the repair (the 11:40 build, without it, saved the same shifted mark) |
 | Why: the lettering of the cell under the cursor moves for about 0.3 s after the cursor lands or the bag opens, and comes to rest 1 px aside at times (seen: 1 px sideways, 1 px up), for several openings in a row; 78 readings in a row an hour later all rested alike | `same_count` now counts only the differing pixels that a 1 px move does not explain: 5 at most for the same 70 in its three resting places, 35 (99 and 98) and 135 (70 and 69) for one less, 33 at least over 246 pairs of other numbers on the page |
 
+## M5b on the flower shop video (2026-12-06, no console)
+
+`ap blueprint from-video` on `fixtures/pokopia/videos/flowershop_full.mp4` (8 minutes, 244 pictures, 14 stages with steps).
+
+| What | Result |
+| --- | --- |
+| First run, default cap US$3 | stopped following after stage 9 at US$2.75 (the next question could cost US$0.49); no comparison round. Following is not resumed: `--log` skips only the watching |
+| Second run, `--log` and `--max-usd 6` | all 14 stages and one comparison round that changed nothing: US$3.81 in 15 calls. 18 x 9 x 10 layers, 529 blocks, 80 pieces, `OK: 5 warning(s)` |
+| The two runs against each other | same watch log, different buildings: 7 layers with 灰泥牆 walls, then 10 layers with every wall 簡約地板 "by convention" |
+| The owner's review | not passed. Stairs 2 wide for 3, wall and pillar material wrong, the ring of the 4th cell is 凸凸牆 (the watch log says so; the design ignored it), the ground floor belongs one layer below the base ring |
+| What the watch log holds | appearances ("white pillar blocks", "grey stone stairs, about 12 steps"), no widths, no game names for the wall blocks |
+| The preview | colours repeat after 11 symbols and the materials table shows one symbol's colour per item: with `W`/`w` and `S`/`s` the owner read 凸凸牆 and 灰泥牆 the wrong way round. Worked around in this blueprint by one symbol per material; the code is unchanged |
+| The blueprint after the owner's corrections, by hand, no model call | 19 x 9 x 11 layers, 539 blocks, `OK: 6 warning(s)`; kept in `fixtures/pokopia/blueprints/flowershop-m5b.yaml`, the 7-layer one beside it as `flowershop-m5b.partial.yaml` |
+| Whether `build` can build it | no: `build.py` refuses cells with nothing under them (the bands over the glass, both floors above the ground one, the roof), the reach is 3 layers, and a floor below the ground needs digging first |
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.
