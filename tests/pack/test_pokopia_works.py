@@ -367,11 +367,113 @@ def test_a_block_seen_in_another_cell_is_logged_where_it_was_seen(world):
     world.drop = "beyond"
     with pytest.raises(RoutineStopped, match="appeared on"):
         world.build()
-    (placed,) = world.events("placed")
+    # The first was taken back and placed again; the second stops the build.
+    first, placed = world.events("placed")
+    assert first["cell"] == placed["cell"] == world.events("removed")[0]["cell"]
     (column,) = [c for c, items in world.blocks.items() if items]
     assert tuple(placed["cell"]) == (*column, 1) and "meant" in placed
     world.teardown()
     assert not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+
+
+def misplace(world, number, where="beyond"):
+    """Have the press numbered `number` (from 1) put its block elsewhere."""
+    count = {"n": 0}
+    old = world.press_if
+
+    def press(*args, **kwargs):
+        count["n"] += 1
+        world.drop = where if count["n"] == number else "front"
+        return old(*args, **kwargs)
+
+    world.g["_press_if"] = press
+
+
+def test_a_misplaced_block_with_no_free_cell_beside_it_stops_the_build(world):
+    # The eleventh lands on the middle of the finished floor.
+    misplace(world, 11)
+    with pytest.raises(RoutineStopped, match="no free cell beside it"):
+        world.build()
+    assert world.events("removed") == [] and world.transforms == []
+    assert world.events("placed")[-1]["cell"] == [3, 3, 2]
+    world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
+
+
+@pytest.mark.parametrize("number", [1, 5])
+def test_a_misplaced_block_is_taken_back_and_placed_again(world, number):
+    misplace(world, number)
+    assert "15 blocks" in world.build()
+    assert sum(len(v) for v in world.blocks.values()) == 15
+    assert world.blocks[(2, 4)] == [T, G, T]
+    (removed,) = world.events("removed")
+    wrong = world.events("placed")[number - 1]
+    assert wrong["cell"] == removed["cell"] and "meant" in wrong
+    # One transformation, on a free cell beside the wrong block.
+    (on, at), (off, back) = world.transforms
+    assert (on, off) == ("on", "off") and at == back
+    assert abs(at[0] - removed["cell"][0]) + abs(at[1] - removed["cell"][1]) == 1
+    assert world.inputs.count("Y") == 1
+    assert "taken down: 9 columns" in world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
+
+
+def test_breaking_is_on_disk_before_a_block_is_taken_back(world):
+    misplace(world, 3)
+    world.build()
+    (line,) = [x for x in world.at_press if x["event"] == "breaking"]
+    assert [line["column"], line["layer"]] == [
+        world.events("removed")[0]["cell"][:2],
+        world.events("removed")[0]["cell"][2],
+    ]
+
+
+@pytest.mark.parametrize("point", ["Y before", "Y after"])
+def test_a_restart_while_a_block_was_being_taken_back(world, point):
+    misplace(world, 3)
+    world.kill_at = point
+    with pytest.raises(KeyboardInterrupt):
+        world.build()
+    assert world.events()[-1]["event"] == "breaking"
+    world.restart()
+    world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
+
+
+def test_something_on_the_misplaced_block_is_left_to_a_person(world):
+    misplace(world, 3)
+    transform = world.magnet_on
+
+    def covered(hands):
+        column = tuple(world.events("placed")[-1]["cell"][:2])
+        world.blocks[column].append("not ours")
+        transform(hands)
+
+    world.g["magnet_on"] = covered
+    with pytest.raises(RoutineStopped, match="removed by hand"):
+        world.build()
+    assert "Y" not in world.inputs
+    world.g["magnet_on"] = transform
+    with pytest.raises(RoutineStopped, match="the log does not have"):
+        world.teardown()
+    wrong = next(e for e in world.events("placed") if "meant" in e)["cell"]
+    column = tuple(wrong[:2])
+    assert world.blocks[column] == [T, "not ours"]
+    world.blocks[column].pop()
+    world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
+
+
+def test_a_block_that_cannot_be_taken_back_stops_the_build(world):
+    misplace(world, 3)
+    world.pp = False
+    with pytest.raises(RoutineStopped, match="no pick-up note"):
+        world.build()
+    assert world.events("removed") == []
+    world.pp = True
+    world.teardown()
+    assert not any(world.blocks.values()) and world.stock == {T: 70, G: 99}
 
 
 def test_teardown_breaks_only_logged_cells(world):

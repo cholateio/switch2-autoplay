@@ -130,6 +130,20 @@ def _stands(column, heights, area, facings, here, facing, avoid=(), spare=False)
     return sorted(found)
 
 
+def stand_for(
+    column: Spot,
+    heights: dict[Spot, int],
+    area: tuple[int, int, int, int],
+    facings: tuple[str, ...],
+    start: Spot,
+) -> tuple[Spot, str] | None:
+    """The nearest free cell beside `column` that can be walked to from
+    `start`, and the facing toward the column from it; None when there is
+    none."""
+    found = _stands(column, heights, area, facings, start, "")
+    return (found[0][2], found[0][3]) if found else None
+
+
 def teardown_order(
     placed: dict[Cell, str],
     width: int,
