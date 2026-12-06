@@ -205,3 +205,13 @@ def test_expected_shows_the_top_block_of_every_column():
     ]
     assert build.expected(small, 2)[1] == "  4 T3 T3 T3"
     assert build.expected(small, 1)[1:3] == ["  4 G2 G2 G2", "  3 T1 T1 T1"]
+
+
+def test_stand_for_is_the_nearest_free_cell_beside_a_column():
+    area = build.site(3, 3)
+    heights = {(2, 2): 1, (3, 2): 1, (4, 2): 1, (3, 3): 1}
+    assert build.stand_for((3, 3), heights, area, ALL, (0, 0)) == ((2, 3), "e")
+    assert build.stand_for((3, 3), heights, area, ALL, (5, 3)) == ((4, 3), "w")
+    # Walled in on all four sides: nowhere to stand.
+    heights.update({(2, 3): 1, (4, 3): 1, (3, 4): 1})
+    assert build.stand_for((3, 3), heights, area, ALL, (0, 0)) is None

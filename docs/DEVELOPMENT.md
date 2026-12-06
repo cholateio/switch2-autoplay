@@ -430,6 +430,18 @@ Found on the way, all fixed and under test:
 - Aiming at three layers running without setting the pitch again found nothing targeted on a block that was there; the pitch is set for every aim again.
 - On ground that looks the same from every side the picture cannot tell how the camera is turned; the log of the turns decides there.
 
+## Taking blocks back (2026-12-06, daylight)
+
+Blueprint `tri` (4 blocks, in `fixtures/`), scripts `fixtures/pokopia/multi.py` and `repair.py`.
+
+| What | Result |
+| --- | --- |
+| Three columns from one stand under one Magnet Rise, turning in place with a 60 ms push toward the next column | all 4 blocks broken, counts as before. Transform and square 11.2 s; a 1-block column 25.8 and 26.4 s, the 2-block one 51.9 s; a turn 7.1 s; changing back 2.5 s |
+| The turn itself | not confirmed on the picture: the risen form is not found from above (`moved` and `_front` gave nothing). The break prompt at the next aim is the only evidence |
+| One `L` press from the aim at layer 3, then another | the break prompt showed on layer 2, then on layer 1 (outline 163 and 116 px tall). Looked at only, once; not a rule yet |
+| A block placed while secretly facing west (`build` with the repair) | logged on (1, 3, 1), taken back in 42.4 s from the stand it was placed from, placed again, the build finished: 4 blocks |
+| The count check after that teardown | failed on 時尚石頭地磚 although the bag showed 70 before and after: the lettering of the two marks saved that morning lies 1 px beside that of the seven marks saved the night before and of the bag afterwards. Not caused by the repair (the 11:40 build, without it, saved the same shifted mark); what moves the lettering is not known |
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.
