@@ -600,13 +600,21 @@ def test_an_area_ring_must_be_a_boolean():
 def test_the_item_list_and_the_catalog_agree():
     blocks = bp.block_colours()
     catalog = yaml.safe_load((PACK / "catalog.yaml").read_text(encoding="utf-8"))
-    assert len(blocks) == 202
-    assert {GRASS, STONE, "木牆", "黏土", "變身百變怪花紋", "藍色削岩"} <= set(blocks)
+    assert len(blocks) == 203
+    assert {
+        GRASS,
+        STONE,
+        "木牆",
+        "凸凸牆",
+        "黏土",
+        "變身百變怪花紋",
+        "藍色削岩",
+    } <= set(blocks)
     assert blocks[GRASS] == "#7cb342"
     assert blocks["木牆"] is None
     assert set(catalog["paintable_blocks"]) <= set(blocks)
     pieces = [name for names in catalog["pieces"].values() for name in names]
-    assert {"滑輪", "凸凸牆", "帶框玻璃（橫放）", "木樓梯"} <= set(pieces)
+    assert {"滑輪", "帶框玻璃（橫放）", "木樓梯"} <= set(pieces)
     assert len(pieces) == len(set(pieces))
     assert not set(pieces) & set(blocks)
     others = [name for names in catalog["others"].values() for name in names]

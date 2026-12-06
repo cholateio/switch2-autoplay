@@ -6,6 +6,8 @@
 # categories; `others` are the remaining categories; `recipes` give the
 # materials of one crafting, which yields `blocks_per_crafting` of a block
 # (the owner's word, 2026-11-29; the wiki does not give it).
+# 凸凸牆 is in the game's 建築 category but fills a cell and stacks like a
+# block (the owner's word, 2026-12-06), so items.yaml lists it as a block.
 blocks_per_crafting: 10
 materials:
 - 甜甜蜜
@@ -226,7 +228,6 @@ pieces:
   - 水平棚頂
   - 滑溜溜的遮陽棚
   - 凹凸板
-  - 凸凸牆
   - 扇形屋頂
   - 木欄杆
   - 木圍欄
