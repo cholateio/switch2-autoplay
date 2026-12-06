@@ -196,6 +196,36 @@ def test_the_count_beside_a_cell_tells_same_from_changed_without_reading_it():
     assert not checks.same_count(ninety_nine, ninety_eight)
 
 
+def count_moved(text: str, dx: int, dy: int) -> np.ndarray:
+    """A count whose lettering lies (dx, dy) pixels off, beside a corner of
+    the item's picture and a badge of the next cell that stay where they are."""
+    cell = (1, 4)
+    frame = bag(4, cell)
+    x, y = checks.BAG_COLUMNS[3], checks.BAG_ROWS[0]
+    cv2.rectangle(frame, (x + 10, y + 14), (x + 15, y + 22), (60, 60, 60), -1)
+    cv2.rectangle(frame, (x + 68, y + 12), (x + 78, y + 36), (60, 60, 60), 2)
+    at = (x + 20 + dx, y + 46 + dy)
+    cv2.putText(frame, text, at, cv2.FONT_HERSHEY_SIMPLEX, 0.9, (90, 90, 90), 2)
+    return checks.count_mark(frame, cell)
+
+
+@pytest.mark.parametrize("move", [(1, 0), (-1, 0), (0, 1), (0, -1)])
+def test_lettering_that_rests_a_pixel_aside_is_the_same_count(move):
+    here = count_moved("70", 0, 0)
+    there = count_moved("70", *move)
+    assert int((here != there).sum()) > 30
+    assert checks.same_count(here, there) and checks.same_count(there, here)
+
+
+@pytest.mark.parametrize(
+    "one, other",
+    [("99", "98"), ("70", "69"), ("53", "56"), ("24", "26"), ("11", "17"), ("9", "8")],
+)
+@pytest.mark.parametrize("move", [(0, 0), (1, 0), (0, -1)])
+def test_another_number_is_another_count_wherever_its_lettering_rests(one, other, move):
+    assert not checks.same_count(count_moved(one, 0, 0), count_moved(other, *move))
+
+
 def test_a_cell_picture_tells_the_same_item_from_another_and_from_an_empty_cell():
     x, y = checks.BAG_COLUMNS[3], checks.BAG_ROWS[0]
 

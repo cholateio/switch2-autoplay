@@ -181,9 +181,10 @@ class World:
         self.cursor = {2: T, 4: G}.get(column)
 
     def mark(self):
-        mark = np.zeros((32, 32), np.uint8)
-        mark.ravel()[: self.stock.get(self.cursor or T, 0) * 4] = 1
-        return mark
+        # A picture per number, as unlike the next number's as lettering is:
+        # `same_count` allows for a move of one pixel.
+        count = self.stock.get(self.cursor or T, 0)
+        return np.random.default_rng(count).integers(0, 2, (32, 32), np.uint8)
 
     def press_if(self, hands, button, require, step, why, confirm=None):
         assert button == "A"

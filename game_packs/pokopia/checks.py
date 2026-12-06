@@ -152,10 +152,22 @@ def count_mark(bgr: np.ndarray, cell: tuple[int, int]) -> np.ndarray:
 
 
 def same_count(a: np.ndarray, b: np.ndarray) -> bool:
-    """Whether two count marks show the same number. The bag is a still
-    picture: the same number gives the same mask to the pixel, and 99 against
-    95 differed in 84 pixels."""
-    return int((a != b).sum()) < 4
+    """Whether two count marks show the same number. The lettering of the
+    cell under the cursor comes to rest one pixel left, right, up or down of
+    where it was at another time (2026-12-06: the same 70 differed in 85 and
+    136 pixels), while what lies around it stays. Counted are the pixels
+    that differ and that no such move of one mark onto the other explains:
+    5 at most for the same number, 35 at least for one less (99 and 98)."""
+
+    def unexplained(one: np.ndarray, other: np.ndarray) -> int:
+        differ = one != other
+        return min(
+            int((differ & (np.roll(one, (dy, dx), (0, 1)) != other)).sum())
+            for dy in (-1, 0, 1)
+            for dx in (-1, 0, 1)
+        )
+
+    return max(unexplained(a, b), unexplained(b, a)) < 16
 
 
 def cell_icon(bgr: np.ndarray, cell: tuple[int, int]) -> np.ndarray:

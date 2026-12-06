@@ -440,7 +440,8 @@ Blueprint `tri` (4 blocks, in `fixtures/`), scripts `fixtures/pokopia/multi.py` 
 | The turn itself | not confirmed on the picture: the risen form is not found from above (`moved` and `_front` gave nothing). The break prompt at the next aim is the only evidence |
 | One `L` press from the aim at layer 3, then another | the break prompt showed on layer 2, then on layer 1 (outline 163 and 116 px tall). Looked at only, once; not a rule yet |
 | A block placed while secretly facing west (`build` with the repair) | logged on (1, 3, 1), taken back in 42.4 s from the stand it was placed from, placed again, the build finished: 4 blocks |
-| The count check after that teardown | failed on 時尚石頭地磚 although the bag showed 70 before and after: the lettering of the two marks saved that morning lies 1 px beside that of the seven marks saved the night before and of the bag afterwards. Not caused by the repair (the 11:40 build, without it, saved the same shifted mark); what moves the lettering is not known |
+| The count check after that teardown | failed on 時尚石頭地磚 although the bag showed 70 before and after: the lettering of the two marks saved that morning lies 1 px beside that of the seven marks saved the night before and of the bag afterwards. Not caused by the repair (the 11:40 build, without it, saved the same shifted mark) |
+| Why: the lettering of the cell under the cursor moves for about 0.3 s after the cursor lands or the bag opens, and comes to rest 1 px aside at times (seen: 1 px sideways, 1 px up), for several openings in a row; 78 readings in a row an hour later all rested alike | `same_count` now counts only the differing pixels that a 1 px move does not explain: 5 at most for the same 70 in its three resting places, 35 (99 and 98) and 135 (70 and 69) for one less, 33 at least over 246 pairs of other numbers on the page |
 
 ## Easy to forget
 
