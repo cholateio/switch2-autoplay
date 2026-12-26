@@ -232,6 +232,8 @@ def test_a_step_that_reads_zero_stops_and_keeps_the_cell():
     with pytest.raises(RoutineStopped, match="blocked") as stop:
         routines["walk_to"].run(hands, x=3, y=0, first="x")
     assert stop.value.step == "step 1"
+    # Sent once more before it counts as blocked.
+    assert len([sent for sent in hands.sent if sent[0] == "combo"]) == 2
     assert (place.x, place.y) == (0, 0)
     assert "cell (0, 0)" in routines["where"].run(hands)
 

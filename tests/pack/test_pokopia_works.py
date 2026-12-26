@@ -1831,3 +1831,6 @@ def test_a_piece_narrower_than_its_cell_is_faced_with_one_push(world, tmp_path):
     )
     assert "1 pieces taken up" in world.teardown()
     assert faced == ["n"]
+    # Back on the middle of the cell before the prompt is read, and not by a
+    # step into the bench.
+    assert any({(2, 2), (3, 2)} <= set(avoid) for _, avoid in world.recentres)

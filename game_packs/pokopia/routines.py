@@ -995,6 +995,15 @@ def mark_origin(hands):
     return "origin marked at (0, 0), facing n; x is east, y is north"
 
 
+def _free_step(hands, direction: str, form: str, step: str) -> None:
+    """A step onto open ground, sent once more when it did not move: seen
+    twice (2026-12-05 and 2026-12-26), and it moved the next time."""
+    try:
+        _step(hands, direction, form, step)
+    except _Blocked:
+        _step(hands, direction, form, step)
+
+
 def _walk(hands, x: int, y: int, first: str, form: str) -> int:
     legs = [("x", x - _place.x), ("y", y - _place.y)]
     if first == "y":
@@ -1004,7 +1013,7 @@ def _walk(hands, x: int, y: int, first: str, form: str) -> int:
         direction = {"x": "ew", "y": "ns"}[axis][0 if cells > 0 else 1]
         for _ in range(abs(cells)):
             taken += 1
-            _step(hands, direction, form, f"step {taken}")
+            _free_step(hands, direction, form, f"step {taken}")
     return taken
 
 
@@ -1049,7 +1058,7 @@ def check_position(hands):
     # The same last step as when the origin picture was taken: the camera
     # then leaves the character at the same place on screen.
     _walk(hands, -1, 0, "x", form)
-    _step(hands, "e", form, "last step")
+    _free_step(hands, "e", form, "last step")
     got = position.moved(_place.origin, _rest(hands), form)
     if got is None or got[2] < UNSURE:
         raise RoutineStopped(
@@ -1559,6 +1568,9 @@ def _turn(hands, direction: str, heights, over=(), soft=()) -> None:
         front = (_place.x + dx, _place.y + dy)
         if front in soft:
             _nudge(hands, quarter)
+            # Against a bench its pick-up prompt was not offered, on the
+            # middle of the cell it was. A step there and back keeps the facing.
+            _recentre(hands, "human", {c for c, h in heights.items() if h})
         elif heights.get(front, 0) and front not in over:
             _push(hands, quarter)
         else:
