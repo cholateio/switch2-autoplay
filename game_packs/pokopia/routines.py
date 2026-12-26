@@ -1329,6 +1329,10 @@ STOPS = 2
 # (2026-12-26). The set aims of AIM miss such a block.
 SCAN_MS = 100
 SCAN_RISES = 12
+# The rises at which a scan first meets a block of each layer when nothing
+# of the column is lower: 0 on the ground (2 scans), 2 or 3 on layer 2 (7),
+# 6 on layer 3 (5). Layer 4 was met at rise 9 (1), so 8 is no layer's.
+SCAN_AT = {1: (0, 1), 2: (2, 4), 3: (5, 7)}
 # Magnet Rise, from ground level: rises and pitch that target each layer of
 # the column in front. Layer 4 is aimed at only to see that it is empty.
 AIM = {1: (1, 350), 2: (2, 650), 3: (3, 650), 4: (4, 650)}
@@ -2143,10 +2147,11 @@ def _take_column(hands, log, take, done: int, unsure: bool) -> None:
     log.write("emptied", column=column, k=broke, pending=pending)
 
 
-def _scan(hands, log, facing: str) -> bool:
+def _scan(hands, log, facing: str) -> int | None:
     """Magnet Rise, facing a column: from the ground up in short rises until
-    something is targeted. The lowest block of the column is met first (a
-    block on the ground at no rise, before the one floating over it)."""
+    something is targeted; the rise at which it was, or None. The lowest
+    block of the column is met first (a block on the ground at no rise,
+    before the one floating over it)."""
     # One `_descend` is four layers down; a scan can end higher than that.
     for _ in range(3):
         _descend(hands)
@@ -2159,39 +2164,95 @@ def _scan(hands, log, facing: str) -> bool:
             hands.wait(450)
         if _targeted(hands):
             hands.log(routine="scan", found=rise)
-            return True
+            return rise
     hands.log(routine="scan", found=None)
-    return False
+    return None
+
+
+def _scan_layer(rise: int) -> int | None:
+    for layer, (first, last) in SCAN_AT.items():
+        if first <= rise <= last:
+            return layer
+    return None
 
 
 def _scan_column(hands, log, take, done: int, unsure: bool, heights, over) -> None:
     """Magnet Rise, facing a column that is not solid from the ground up:
     its blocks from the lowest up, each found by `_scan`, and one more scan
-    that has to find nothing."""
+    that has to find nothing. Y is sent only when the rise at which the scan
+    met a block is that of the lowest layer the log still has there: a block
+    under it is not the build's."""
     column = list(take.column)
-    total = take.count + (1 if take.maybe else 0)
+    cells = sorted([*take.layers, *([take.pending] if take.maybe else [])])
+    left = cells[done:]
+    # Layers whose block may be gone: the one never confirmed, and the one a
+    # `breaking` was written for without a `broke`.
+    doubt = {}
+    if take.maybe and take.pending in left:
+        doubt[take.pending] = "absent"
+    if unsure and left:
+        doubt[left[0]] = "gone"
     broke, pending, empty = done, None, False
-    for number in range(done + 1, total + 1):
-        step = f"column {tuple(column)} block {number}"
-        if not _scan(hands, log, take.facing):
+
+    def give_up(layer: int) -> None:
+        nonlocal broke, pending
+        if doubt[layer] == "gone":
+            log.write("broke", column=column, layer=layer, how="gone after a restart")
+            broke += 1
+        else:
+            # Written now: a later run must not count this block again.
+            log.write("absent", column=column, layer=layer)
+            pending = "absent"
+
+    def find(step: str) -> int | None:
+        """The layer the scan met, None for nothing; stops on a rise that is
+        no measured layer's."""
+        rise = _scan(hands, log, take.facing)
+        if rise is None:
+            return None
+        layer = _scan_layer(rise)
+        if layer is None:
             _unaim(hands, log, take.facing)
-            missing = total - number + 1
-            if missing > (1 if take.maybe else 0) + (1 if unsure else 0):
+            raise RoutineStopped(
+                f"{step}: the scan met something at rise {rise}, which is no "
+                "layer it was measured for. Nothing more was broken",
+                step=step,
+            )
+        return layer
+
+    while left:
+        step = f"column {tuple(column)} layer {left[0]}"
+        seen = find(step)
+        if seen is None:
+            _unaim(hands, log, take.facing)
+            if any(layer not in doubt for layer in left):
                 raise RoutineStopped(
-                    f"{step}: the log has {missing} more blocks there but "
-                    "nothing is targeted. Nothing more was broken",
+                    f"{step}: the log has a block there but nothing is "
+                    "targeted. Nothing more was broken",
                     step=step,
                 )
-            if unsure:
-                log.write("broke", column=column, how="gone after a restart")
-                broke += 1
-            if take.maybe:
-                # Written now: a later run must not count this block again.
-                log.write("absent", column=column)
-                pending = "absent"
+            for layer in left:
+                give_up(layer)
             empty = True
             break
-        log.write("breaking", column=column, block=number)
+        skipped = 0
+        while (
+            left[skipped] != seen and left[skipped] in doubt and skipped + 1 < len(left)
+        ):
+            skipped += 1
+        if left[skipped] != seen:
+            _unaim(hands, log, take.facing)
+            raise RoutineStopped(
+                f"{step}: the lowest block there is on layer {seen}, which the "
+                "log does not have. Nothing more was broken",
+                step=step,
+            )
+        for layer in left[:skipped]:
+            give_up(layer)
+        left = left[skipped:]
+        layer = left.pop(0)
+        step = f"column {tuple(column)} layer {layer}"
+        log.write("breaking", column=column, layer=layer)
         if not _zap(hands, step):
             _unaim(hands, log, take.facing)
             _untransform(hands)
@@ -2203,10 +2264,10 @@ def _scan_column(hands, log, take, done: int, unsure: bool, heights, over) -> No
             magnet_on(hands)
             _square(hands)
             # The last line stays `breaking`: only a note may lead to `broke`.
-            if not _scan(hands, log, take.facing):
+            if find(step) != layer:
                 raise RoutineStopped(
-                    f"{step}: Y gave no pick-up note, and after eating nothing "
-                    "is targeted there. Call teardown again",
+                    f"{step}: Y gave no pick-up note, and after eating the "
+                    "scan does not meet that block. Call teardown again",
                     step=step,
                 )
             if not _zap(hands, step):
@@ -2215,17 +2276,17 @@ def _scan_column(hands, log, take, done: int, unsure: bool, heights, over) -> No
                 )
         hands.wait(600)
         _unaim(hands, log, take.facing)
-        log.write("broke", column=column, block=number)
+        log.write("broke", column=column, layer=layer)
         broke += 1
-        if take.maybe and number == total:
+        if take.maybe and layer == take.pending:
             pending = "removed"
     if not empty:
-        over = _scan(hands, log, take.facing)
+        more = _scan(hands, log, take.facing)
         _unaim(hands, log, take.facing)
-        if over:
+        if more is not None:
             raise RoutineStopped(
                 f"column {tuple(column)}: it still holds something after the "
-                f"{total} blocks of the log. Nothing more was broken",
+                "blocks of the log. Nothing more was broken",
                 step=f"column {tuple(column)} check",
             )
     log.write("emptied", column=column, k=broke, pending=pending)

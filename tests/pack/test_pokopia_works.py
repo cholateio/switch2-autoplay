@@ -64,6 +64,7 @@ class World:
         # Blocks with nothing under them: (x, y, layer) -> item.
         self.floats: dict = {}
         self.pitch, self.scans, self.recentres = None, [], []
+        self.roofed = False
         self.stock = {T: 70, G: 99}
         self.form, self.hand, self.context = "human", None, None
         self.inputs, self.seen, self.aims, self.transforms = [], None, [], []
@@ -181,7 +182,7 @@ class World:
         there = (self.place.x + dx, self.place.y + dy)
         if self.stops(there) or there in self.ghost:
             raise self.g["_Blocked"]("blocked", step=step)
-        assert not self.hung(there), "walked under a floating block"
+        assert self.roofed or not self.hung(there), "walked under a floating block"
         self.place.x, self.place.y = there
 
     def quarter(self, hands, direction, form, avoid=()):
@@ -272,7 +273,10 @@ class World:
         assert self.place.facing == facing, "scanned without facing the column"
         self.scans.append(self.front())
         self.aimed = "scan"
-        return bool(self.height(self.front()) or self.hung(self.front()))
+        lowest = (
+            1 if self.height(self.front()) else min(self.hung(self.front()), default=0)
+        )
+        return {1: 0, 2: 2, 3: 6, 4: 9}.get(lowest)
 
     def zap(self, hands, step):
         self.inputs.append("Y")
@@ -1058,11 +1062,42 @@ def test_a_scan_without_a_note_eats_and_faces_the_column_again(world, tmp_path):
     assert not world.floats and world.stock == {T: 70, G: 99}
 
 
-def test_a_scan_that_finds_more_than_the_log_has_stops(world, tmp_path):
+def test_a_block_under_a_logged_float_is_not_broken(world, tmp_path):
     use_blueprint(world, tmp_path, FLOATS)
     world.build()
     world.blocks[(2, 2)] = [G]
+    with pytest.raises(RoutineStopped, match="on layer 1, which the log does not have"):
+        world.teardown()
+    assert world.blocks[(2, 2)] == [G] and world.floats.get((2, 2, 2)) == T
+    assert world.inputs.count("Y") == 0
+
+
+def test_a_block_over_a_logged_float_is_left_and_stops_the_teardown(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    world.build()
+    world.floats[(2, 2, 3)] = G
     with pytest.raises(RoutineStopped, match="still holds something"):
         world.teardown()
-    # The block on the ground was met first and broken as the logged one.
-    assert world.floats.get((2, 2, 2)) == T
+    assert (2, 2, 2) not in world.floats and world.floats[(2, 2, 3)] == G
+    assert world.inputs.count("Y") == 1
+
+
+def test_a_float_that_hangs_higher_than_logged_does_not_stop_the_step_at_it(
+    world, tmp_path
+):
+    use_blueprint(world, tmp_path, FLOATS)
+    world.build()
+    world.floats[(2, 2, 3)] = world.floats.pop((2, 2, 2))
+    world.roofed = True
+    with pytest.raises(RoutineStopped, match="is free. Nothing was broken"):
+        world.teardown()
+    assert world.inputs.count("Y") == 0
+
+
+def test_a_scan_at_a_rise_of_no_measured_layer_stops(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    world.build()
+    world.floats[(4, 2, 4)] = world.floats.pop((4, 2, 3))
+    with pytest.raises(RoutineStopped, match="no layer it was measured for"):
+        world.teardown()
+    assert world.floats[(4, 2, 4)] == T
