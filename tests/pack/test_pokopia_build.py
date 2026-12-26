@@ -117,6 +117,115 @@ def test_a_floating_cell_a_roof_cell_and_a_cell_above_reach_are_refused():
     assert caught.value.cells == {(2, 2, 4): "above the reach of 3 layers"}
 
 
+def simulate(cells, jobs, area):
+    """Walk the jobs in order on a model of the site: every stand is free
+    and reachable, and a floating cell has one of its layer beside it."""
+    standing, here = set(), (0, 0)
+    for job in jobs:
+        x, y, h = job.cell
+        heights = {}
+        for cx, cy, _ in standing:
+            heights[(cx, cy)] = heights.get((cx, cy), 0) + 1
+        assert not heights.get(job.stand, 0)
+        assert build.path(here, job.stand, heights, area, (job.cell[:2],)) is not None
+        dx, dy = build.DIRS[job.facing]
+        assert (job.stand[0] + dx, job.stand[1] + dy) == (x, y)
+        under = [(x, y, k) in standing for k in range(1, h)]
+        assert job.floating == (h > 1 and not any(under))
+        if job.floating:
+            assert any(
+                (x + ax, y + ay, h) in standing for ax, ay in build.DIRS.values()
+            )
+        else:
+            assert all(under)
+        standing.add(job.cell)
+        here = job.stand
+    assert standing == set(cells)
+
+
+def test_a_floating_cell_is_placed_beside_one_of_its_layer():
+    # An eave: the front row hangs on the second layer of the back row.
+    eave = custom([["TTT", "..."], ["GGG", "TTT"]])
+    cells = build.cells(eave)
+    with pytest.raises(build.Unbuildable) as caught:
+        build.build_order(cells, 3, 2, ALL, 3)
+    assert set(caught.value.cells.values()) == {"nothing under it"}
+    jobs = build.build_order(cells, 3, 2, ALL, 3, floats=(2, 3))
+    assert [job.floating for job in jobs] == [False] * 6 + [True] * 3
+    simulate(cells, jobs, build.site(3, 2))
+
+
+def test_floating_cells_go_outward_from_what_holds_them():
+    # One pillar three high, an arm of three cells on its top layer.
+    arm = custom([["T..."], ["G..."], ["TTTT"]])
+    cells = build.cells(arm)
+    jobs = build.build_order(cells, 4, 1, ALL, 3, floats=(2, 3))
+    assert [job.cell for job in jobs[-3:]] == [(3, 2, 3), (4, 2, 3), (5, 2, 3)]
+    simulate(cells, jobs, build.site(4, 1))
+    # A ring of floats around a pillar: every one is held when its turn comes.
+    ring = custom([[".....", "..T..", "....."], [".TTT.", ".TGT.", ".TTT."]])
+    cells = build.cells(ring)
+    jobs = build.build_order(cells, 5, 3, ALL, 3, floats=(2, 3))
+    simulate(cells, jobs, build.site(5, 3))
+
+
+def test_floating_cells_that_were_never_measured_are_refused():
+    alone = custom([["T.."], ["..T"]])
+    with pytest.raises(build.Unbuildable) as caught:
+        build.build_order(build.cells(alone), 3, 1, ALL, 3, floats=(2, 3))
+    assert caught.value.cells == {(4, 2, 2): "no block of its layer holds it"}
+
+    stacked = custom([["T."], ["GT"], [".T"]])
+    with pytest.raises(build.Unbuildable) as caught:
+        build.build_order(build.cells(stacked), 2, 1, ALL, 3, floats=(2, 3))
+    assert caught.value.cells == {
+        (3, 2, 3): "it lies on a floating block: not measured"
+    }
+
+    gap = custom([["TT"], ["G."], ["TT"]])
+    with pytest.raises(build.Unbuildable) as caught:
+        build.build_order(build.cells(gap), 2, 1, ALL, 3, floats=(2, 3))
+    assert caught.value.cells == {
+        (3, 2, 3): "nothing under it, and a block lower in its column"
+    }
+
+    third = custom([["T."], ["G."], ["TT"]])
+    with pytest.raises(build.Unbuildable) as caught:
+        build.build_order(build.cells(third), 2, 1, ALL, 3, floats=(2,))
+    assert caught.value.cells == {(3, 2, 3): "nothing under it"}
+
+
+def test_teardown_knows_which_columns_float():
+    placed = {(2, 2, 1): T, (2, 2, 2): G, (3, 2, 2): T, (4, 2, 3): T}
+    order = build.teardown_order(placed, 3, 1, ALL, (0, 0), pending=(4, 2, 2))
+    by_column = {t.column: t for t in order}
+    solid, low, high = (by_column[(x, 2)] for x in (2, 3, 4))
+    assert (solid.layers, solid.solid, solid.lowest) == ((1, 2), True, 1)
+    assert (low.layers, low.solid, low.lowest) == ((2,), False, 2)
+    assert (high.layers, high.maybe, high.pending) == ((3,), True, 2)
+    assert (high.solid, high.lowest) == (False, 2)
+    # A pending cell on top of a solid column leaves it solid.
+    order = build.teardown_order(placed, 3, 1, ALL, (0, 0), pending=(2, 2, 3))
+    assert {t.column: t for t in order}[(2, 2)].solid
+
+
+def test_a_column_that_stops_nothing_needs_a_stand_to_turn_on():
+    # (3, 3) floats on layer 3 over a pocket: its stand (3, 2) is walled in
+    # on every other side, so there is no cell to step into and back after
+    # the turn until one of those is taken down.
+    placed = {(x, y, 1): T for x, y in ((2, 2), (4, 2), (3, 1))}
+    placed[(3, 3, 3)] = T
+    order = build.teardown_order(placed, 3, 3, ("n", "e", "w"), (3, 2))
+    assert order[0].column != (3, 3)
+    assert next(t for t in order if t.column == (3, 3)).stand == (3, 2)
+    with pytest.raises(build.Unbuildable):
+        build.teardown_order(placed, 3, 3, ("n",), (3, 2))
+    # A block on the ground there stops a push, and no turn is needed.
+    placed[(3, 3, 1)] = placed.pop((3, 3, 3))
+    order = build.teardown_order(placed, 3, 3, ("n",), (3, 2))
+    assert order[0].column == (3, 3)
+
+
 def test_teardown_takes_a_column_from_one_stand():
     cells = build.cells(blueprint("floor-wall-5"))
     order = build.teardown_order(cells, 5, 5, ALL, (0, 0))

@@ -35,6 +35,8 @@ class Hands:
 
     def stick(self, which, x, y, ms):
         self.world.inputs.append(f"stick {which}")
+        if which == "R" and y:
+            self.world.pitch = ms
         if which == "R" and x and not self.world.stuck:
             self.world.turned = (self.world.turned + (1 if x > 0 else -1)) % 4
 
@@ -59,6 +61,9 @@ class World:
         self.g = g = self.routines["build"].run.__globals__
         self.place = g["_place"]
         self.blocks: dict = {}
+        # Blocks with nothing under them: (x, y, layer) -> item.
+        self.floats: dict = {}
+        self.pitch, self.scans, self.recentres = None, [], []
         self.stock = {T: 70, G: 99}
         self.form, self.hand, self.context = "human", None, None
         self.inputs, self.seen, self.aims, self.transforms = [], None, [], []
@@ -80,7 +85,9 @@ class World:
             "check_position": self.check_position,
             "_step": self.step,
             "_quarter": self.quarter,
-            "_recentre": lambda hands, form: None,
+            "_recentre": lambda hands, form, avoid=(): self.recentres.append(
+                (self.at(), tuple(avoid))
+            ),
             "_measure": lambda hands, before, form, step: (self.push_slide, 0.0, 1.0),
             "_rest": lambda hands: PICTURE,
             "_top": lambda hands: None,
@@ -105,6 +112,7 @@ class World:
             "_aim": self.aim,
             "_unaim": lambda hands, log, facing: None,
             "_targeted": self.targeted,
+            "_scan": self.scan,
             "_zap": self.zap,
             "_eat": self.eat,
             "_pp": lambda frame: self.gauge,
@@ -122,6 +130,22 @@ class World:
     # --- the picture-level helpers, as the model of the site answers them
     def height(self, column):
         return len(self.blocks.get(tuple(column), []))
+
+    def at(self):
+        return (self.place.x, self.place.y)
+
+    def hung(self, column):
+        """The layers of the blocks floating in a column, lowest first."""
+        return sorted(h for (x, y, h) in self.floats if (x, y) == tuple(column))
+
+    def stops(self, column):
+        """Whether the human form cannot enter the cell: a block on the
+        ground, or one floating on layer 2."""
+        return bool(self.height(column)) or 2 in self.hung(column)
+
+    def holds(self, column, layer):
+        column = tuple(column)
+        return self.height(column) >= layer or (*column, layer) in self.floats
 
     def front(self):
         dx, dy = DIRS[self.place.facing]
@@ -155,13 +179,14 @@ class World:
         assert self.form == "human", "walked while transformed"
         dx, dy = DIRS[direction]
         there = (self.place.x + dx, self.place.y + dy)
-        if self.height(there) or there in self.ghost:
+        if self.stops(there) or there in self.ghost:
             raise self.g["_Blocked"]("blocked", step=step)
+        assert not self.hung(there), "walked under a floating block"
         self.place.x, self.place.y = there
 
-    def quarter(self, hands, direction, form):
+    def quarter(self, hands, direction, form, avoid=()):
         dx, dy = DIRS[direction]
-        assert not self.height((self.place.x + dx, self.place.y + dy)), (
+        assert not self.stops((self.place.x + dx, self.place.y + dy)), (
             "slid into a block"
         )
         self.place.facing = direction
@@ -201,7 +226,18 @@ class World:
             if self.drop == "front"
             else (self.place.x + 2 * dx, self.place.y + 2 * dy)
         )
-        self.blocks.setdefault(cell, []).append(self.hand)
+        layer = {1200: 2, 1350: 3}.get(self.pitch)
+        beside = [(cell[0] + ax, cell[1] + ay) for ax, ay in DIRS.values()]
+        if self.height(cell) or layer is None:
+            assert not self.hung(cell), "placed under or onto a floating block"
+            self.blocks.setdefault(cell, []).append(self.hand)
+        elif self.drop != "front" or any(self.holds(c, layer) for c in beside):
+            # Nothing under it: it hangs beside a block of its layer. Sent
+            # elsewhere by a test it hangs all the same, on the layer the
+            # routine takes it to be on.
+            self.floats[(*cell, layer)] = self.hand
+        else:
+            return
         self.stock[self.hand] -= 1
         self.placed_now = True
         self.seen = (cell[0] - self.place.x, cell[1] - self.place.y)
@@ -231,6 +267,13 @@ class World:
             self.sticky and "Y" in self.inputs
         )
 
+    def scan(self, hands, log, facing):
+        assert self.form == "magnet"
+        assert self.place.facing == facing, "scanned without facing the column"
+        self.scans.append(self.front())
+        self.aimed = "scan"
+        return bool(self.height(self.front()) or self.hung(self.front()))
+
     def zap(self, hands, step):
         self.inputs.append("Y")
         self.at_press.append(self.last_line())
@@ -239,6 +282,16 @@ class World:
         if not self.pp:
             return False
         column = self.front()
+        if self.aimed == "scan":
+            # The lowest block of the column is the one met first.
+            if self.height(column):
+                item = self.blocks[column].pop(0)
+            else:
+                item = self.floats.pop((*column, self.hung(column)[0]))
+            self.stock[item] += 1
+            if self.kill_at == "Y after":
+                raise KeyboardInterrupt
+            return True
         assert self.height(column) == self.aimed, (
             "broke a layer that is not the top one"
         )
@@ -911,3 +964,105 @@ def test_eat_presses_only_under_the_eat_prompt(tmp_path, monkeypatch):
     out = routines["eat"].run(Mouth(), item=SALAD, page=1, most=5)
     assert out.startswith("ate 2")
     assert state["presses"] == [("A", None), ("A", "eat"), ("A", "eat")]
+
+
+# One pillar three high; a block floating on layer 2 west of it and one on
+# layer 3 east of it.
+FLOATS = [[".T."], ["TG."], [".TT"]]
+
+
+def test_floating_blocks_are_placed_and_taken_down_by_a_scan(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    assert "5 blocks" in world.build()
+    assert world.blocks == {(3, 2): [T, G, T]}
+    assert world.floats == {(2, 2, 2): T, (4, 2, 3): T}
+    placed = [tuple(e["cell"]) for e in world.events("placed")]
+    assert placed.index((2, 2, 2)) > placed.index((3, 2, 2))
+    assert placed[-1] == (4, 2, 3)
+    assert "taken down: 3 columns" in world.teardown()
+    assert not world.floats and not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+    # Each floating column: one scan that finds its block, one that finds
+    # nothing. The pillar: the set aims.
+    assert sorted(world.scans) == [(2, 2), (2, 2), (4, 2), (4, 2)]
+    assert {column for column, _ in world.aims} == {(3, 2)}
+    assert world.inputs.count("Y") == 5
+
+
+def test_no_step_is_taken_under_a_block_floating_on_layer_three(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    world.build()
+    world.recentres.clear()
+    world.teardown()
+    # `World.step` fails on a step under a floating block. Facing the column
+    # of (4, 2) took a turn by its slide, and the step back onto the middle
+    # of the cell was told to keep out of that column.
+    assert any((4, 2) in avoid for _, avoid in world.recentres)
+    assert all((2, 2) not in avoid for _, avoid in world.recentres)
+
+
+def test_a_floating_block_that_does_not_appear_is_placed_again(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    misplace(world, 4, None)
+    assert "5 blocks" in world.build()
+    assert len(world.events("not_placed")) == 1
+    assert world.floats == {(2, 2, 2): T, (4, 2, 3): T}
+    world.teardown()
+    assert world.stock == {T: 70, G: 99}
+
+
+def test_a_floating_block_on_another_cell_stops_the_build(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    misplace(world, 5)
+    with pytest.raises(RoutineStopped, match="floating block for .* appeared over"):
+        world.build()
+    assert world.transforms == [] and world.events("removed") == []
+    wrong = world.events("placed")[-1]
+    assert wrong["meant"] == [4, 2, 3] and wrong["cell"][2] == 3
+    assert "taken down: 3 columns" in world.teardown()
+    assert not world.floats and not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+
+
+@pytest.mark.parametrize("when", ["Y before", "Y after"])
+def test_a_scan_cut_off_at_its_break_is_finished_by_the_next_run(world, tmp_path, when):
+    use_blueprint(world, tmp_path, FLOATS)
+    world.build()
+    zap = world.zap
+
+    def cut(hands, step):
+        world.kill_at = when if world.front() == (4, 2) else None
+        return zap(hands, step)
+
+    world.g["_zap"] = cut
+    with pytest.raises(KeyboardInterrupt):
+        world.teardown()
+    assert world.last_line()["event"] == "breaking"
+    world.g["_zap"] = zap
+    world.restart()
+    assert "taken down" in world.teardown()
+    assert not world.floats and not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+    (kept,) = [p for p in (tmp_path / "build").iterdir() if p.name != "active"]
+    lines = (kept / "log.jsonl").read_text(encoding="utf-8").splitlines()
+    gone = [e for e in map(json.loads, lines) if e.get("how")]
+    assert [e["column"] for e in gone] == ([[4, 2]] if when == "Y after" else [])
+
+
+def test_a_scan_without_a_note_eats_and_faces_the_column_again(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    world.build()
+    world.pp = False
+    world.teardown()
+    assert world.eaten == 1
+    assert not world.floats and world.stock == {T: 70, G: 99}
+
+
+def test_a_scan_that_finds_more_than_the_log_has_stops(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    world.build()
+    world.blocks[(2, 2)] = [G]
+    with pytest.raises(RoutineStopped, match="still holds something"):
+        world.teardown()
+    # The block on the ground was met first and broken as the logged one.
+    assert world.floats.get((2, 2, 2)) == T

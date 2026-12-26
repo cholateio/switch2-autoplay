@@ -5,7 +5,11 @@ The site is a grid of ground cells, x east and y north. A blueprint's column
 `c` is x = BASE[0] + c, its row `r` (row 0 is the back, to the north) is
 y = BASE[1] + depth - 1 - r, and its layer `L` is the height h = L + 1 above
 the ground. The character walks on cells of height 0 only, places into the
-cell in front of it, and takes down the whole column in front of it."""
+cell in front of it, and takes down the whole column in front of it.
+
+A column is solid (blocks from the ground up without a gap) or holds one
+floating block with nothing under it. A floating block is placed beside a
+block of its own layer that already stands."""
 
 from collections import deque
 from dataclasses import dataclass
@@ -20,25 +24,40 @@ Spot = tuple[int, int]
 
 @dataclass(frozen=True)
 class Job:
-    """One block: stand on `stand`, face `facing`, place `item` into `cell`."""
+    """One block: stand on `stand`, face `facing`, place `item` into `cell`.
+    `floating`: nothing is under the cell, down to the ground."""
 
     cell: Cell
     item: str
     stand: Spot
     facing: str
+    floating: bool = False
 
 
 @dataclass(frozen=True)
 class Take:
     """One column to take down from `stand`: `count` blocks are known to be
-    there, and one more may be when `maybe` (a cell whose placing was never
-    confirmed)."""
+    there, on `layers`, and one more may be when `maybe` (a cell whose placing
+    was never confirmed, on layer `pending`)."""
 
     stand: Spot
     facing: str
     column: Spot
     count: int
     maybe: bool = False
+    layers: tuple[int, ...] = ()
+    pending: int | None = None
+
+    @property
+    def solid(self) -> bool:
+        """The blocks stand on each other from the ground up."""
+        every = sorted({*self.layers, *([self.pending] if self.maybe else [])})
+        return every == list(range(1, len(every) + 1))
+
+    @property
+    def lowest(self) -> int:
+        every = [*self.layers, *([self.pending] if self.maybe else [])]
+        return min(every) if every else 0
 
 
 class Unbuildable(ValueError):
@@ -151,16 +170,21 @@ def teardown_order(
     facings: tuple[str, ...],
     start: Spot,
     pending: Cell | None = None,
+    low: int = 2,
 ) -> list[Take]:
     """The columns of `placed` in the order to take them down, each from a
     free cell the character can walk to: always the nearest, and of those one
     that needs no turn. `pending` is a cell that may or may not hold a block;
-    its column is visited even when nothing else stands there. Raises
-    Unbuildable for columns no free cell reaches."""
+    its column is visited even when nothing else stands there. A column whose
+    lowest block is above `low` does not stop the character, which then needs
+    a second free cell beside the stand to turn on. Raises Unbuildable for
+    columns no free cell reaches."""
     area = site(width, depth)
     heights: dict[Spot, int] = {}
-    for x, y, _ in placed:
+    layers: dict[Spot, list[int]] = {}
+    for x, y, h in placed:
         heights[(x, y)] = heights.get((x, y), 0) + 1
+        layers.setdefault((x, y), []).append(h)
     confirmed = dict(heights)
     if pending is not None:
         heights.setdefault(pending[:2], 0)
@@ -170,7 +194,11 @@ def teardown_order(
     while left:
         best = None
         for column in sorted(left):
-            for found in _stands(column, heights, area, facings, here, facing):
+            maybe = pending is not None and pending[:2] == column
+            lowest = min([*layers.get(column, ()), *([pending[2]] if maybe else [])])
+            for found in _stands(
+                column, heights, area, facings, here, facing, spare=lowest > low
+            ):
                 if best is None or found[:2] < best[0][:2]:
                     best = (found, column)
                 break
@@ -180,7 +208,17 @@ def teardown_order(
             )
         (_, _, stand, facing), column = best
         maybe = pending is not None and pending[:2] == column
-        order.append(Take(stand, facing, column, confirmed.get(column, 0), maybe))
+        order.append(
+            Take(
+                stand,
+                facing,
+                column,
+                confirmed.get(column, 0),
+                maybe,
+                tuple(sorted(layers.get(column, ()))),
+                pending[2] if maybe else None,
+            )
+        )
         heights[column] = 0
         left.discard(column)
         here = stand
@@ -194,29 +232,52 @@ def build_order(
     facings: tuple[str, ...],
     reach: int,
     start: Spot = (0, 0),
+    floats: tuple[int, ...] = (),
 ) -> list[Job]:
     """One Job per cell, a layer finished before the next: the cells taken
     away one by one from the top layer down, each from the nearest free cell,
-    and that order reversed. Raises Unbuildable for cells that float, are
-    above `reach`, or have no free cell to be placed from."""
+    and that order reversed. On the layers in `floats` a cell may have nothing
+    under it down to the ground: it is placed after the layer's other cells,
+    beside one of its layer that stands by then. Raises Unbuildable for cells
+    that float otherwise, are above `reach`, or have no free cell to be placed
+    from."""
     area = site(width, depth)
     bad: dict[Cell, str] = {}
+    floating: set[Cell] = set()
     for x, y, h in cells:
+        under = [(x, y, k) in cells for k in range(1, h)]
         if h > reach:
             bad[(x, y, h)] = f"above the reach of {reach} layers"
-        elif h > 1 and (x, y, h - 1) not in cells:
-            bad[(x, y, h)] = "nothing under it"
+        elif all(under):
+            continue
+        elif not under[-1] and (h not in floats or not any(under)):
+            if h in floats:
+                floating.add((x, y, h))
+            else:
+                bad[(x, y, h)] = "nothing under it"
+        elif under[-1]:
+            bad[(x, y, h)] = "it lies on a floating block: not measured"
+        else:
+            bad[(x, y, h)] = "nothing under it, and a block lower in its column"
+    for cell in floating - _held(floating, set(cells) - floating - set(bad)):
+        bad[cell] = "no block of its layer holds it"
     if bad:
         raise Unbuildable(bad)
     heights: dict[Spot, int] = {}
-    for x, y, h in cells:
-        heights[(x, y)] = max(heights.get((x, y), 0), h)
+    for x, y, _ in cells:
+        heights[(x, y)] = heights.get((x, y), 0) + 1
     here, facing, last, taken = None, "", (), []
     for layer in range(max((h for _, _, h in cells), default=0), 0, -1):
         left = {c for c in cells if c[2] == layer}
         while left:
             best = None
-            for cell in sorted(left):
+            hung = left & floating
+            # A float goes while the others of its layer still hang on
+            # something; the cells that stand on the ground go last.
+            free = {
+                c for c in hung if _held(hung - {c}, left - hung) == hung - {c}
+            } or left
+            for cell in sorted(free):
                 column = cell[:2]
                 heights[column] -= 1
                 origin = here if here is not None else start
@@ -238,18 +299,32 @@ def build_order(
                 break
             (_, _, stand, facing), cell = best
             heights[cell[:2]] -= 1
-            taken.append(Job(cell, cells[cell], stand, facing))
+            taken.append(Job(cell, cells[cell], stand, facing, cell in floating))
             left.discard(cell)
             here = stand
             # Built in reverse, the walk to the next stand happens while this
             # cell is still open ground and must not cross it.
-            last = (cell[:2],) if layer == 1 else ()
+            last = () if heights[cell[:2]] else (cell[:2],)
     if bad:
         raise Unbuildable(bad)
     jobs = taken[::-1]
     if jobs and path(start, jobs[0].stand, {}, area, (jobs[0].cell[:2],)) is None:
         raise Unbuildable({jobs[0].cell: "its stand cannot be reached from the origin"})
     return jobs
+
+
+def _held(floating: set[Cell], standing: set[Cell]) -> set[Cell]:
+    """The cells of `floating` that hang on a cell of `standing` of their own
+    layer, side by side, directly or through other floating cells."""
+    held, edge = set(), set(standing)
+    while edge:
+        x, y, h = edge.pop()
+        for dx, dy in DIRS.values():
+            beside = (x + dx, y + dy, h)
+            if beside in floating and beside not in held:
+                held.add(beside)
+                edge.add(beside)
+    return held
 
 
 def unseen(cells: dict[Cell, str], seen_on: set[tuple[str, str]]) -> list[Cell]:

@@ -1047,12 +1047,14 @@ def _front(frame, form: str) -> str | None:
     return "n" if north > 0 else "s"
 
 
-def _recentre(hands, form: str) -> None:
+def _recentre(hands, form: str, avoid=()) -> None:
     """Back onto the middle of the cell: one step away and one back, first
     behind the character, then to either side. A turn slides the character
     up to 0.44 cell; left there, a block placed in front pushed it back out
     by an amount nothing here measures (seen 2026-12-05), and a second turn
-    the same way would leave the cell."""
+    the same way would leave the cell. `avoid`: cells not to step into, as
+    nothing stops a step under a block that floats on layer 3 and the
+    top-down picture loses the character there (seen 2026-12-26)."""
     turned = "nesw"
     here = turned.index(_place.facing)
     for away in (
@@ -1060,6 +1062,9 @@ def _recentre(hands, form: str) -> None:
         turned[(here + 1) % 4],
         turned[(here + 3) % 4],
     ):
+        dx, dy = DIRECTIONS[away]
+        if (_place.x + dx, _place.y + dy) in avoid:
+            continue
         try:
             _step(hands, away, form, f"recentre {away}")
         except _Blocked:
@@ -1073,10 +1078,10 @@ def _recentre(hands, form: str) -> None:
     )
 
 
-def _quarter(hands, direction: str, form: str) -> None:
+def _quarter(hands, direction: str, form: str, avoid=()) -> None:
     dx, dy = DIRECTIONS[direction]
     if max(abs(_place.off[0]), abs(_place.off[1])) > 0.05:
-        _recentre(hands, form)
+        _recentre(hands, form, avoid)
     before = _rest(hands)
     hands.stick("L", float(dx), float(dy), TURN_MS)
     hands.wait(400)
@@ -1313,6 +1318,17 @@ FACINGS = ("n", "e", "s", "w")
 _BACK = {"n": "s", "s": "n", "e": "w", "w": "e"}
 REACH = 3
 PLACE_PITCH = {1: 650, 2: 650, 3: 1350}
+# Human form, nothing under the cell down to the ground and a block of its
+# layer beside it: the pitch that puts the preview on that layer (2026-12-26).
+FLOAT_PITCH = {2: 1200, 3: 1350}
+# A column whose lowest block is above this layer does not stop the human
+# form: a push at it slides, and a step goes under it and out of sight.
+STOPS = 2
+# Magnet Rise from the ground up in rises of SCAN_MS: a block floating alone
+# on layer 2 showed the break prompt at rise 2 or 3, on layer 3 at rise 6 to 8
+# (2026-12-26). The set aims of AIM miss such a block.
+SCAN_MS = 100
+SCAN_RISES = 12
 # Magnet Rise, from ground level: rises and pitch that target each layer of
 # the column in front. Layer 4 is aimed at only to see that it is empty.
 AIM = {1: (1, 350), 2: (2, 650), 3: (3, 650), 4: (4, 650)}
@@ -1438,9 +1454,11 @@ def _push(hands, direction: str) -> None:
     _place.facing = direction
 
 
-def _turn(hands, direction: str, heights) -> None:
+def _turn(hands, direction: str, heights, over=()) -> None:
     """Face `direction` in the human form, by quarter turns: a slide measured
-    toward open ground, a push toward a block."""
+    toward open ground, a push toward a block. The columns in `over` hold a
+    block that does not stop a push: toward them it is a slide too, and no
+    step is taken into them."""
     turned = "nesw"
     apart = (turned.index(direction) - turned.index(_place.facing)) % 4
     if not apart:
@@ -1452,13 +1470,14 @@ def _turn(hands, direction: str, heights) -> None:
     slid = False
     for quarter in quarters:
         dx, dy = DIRECTIONS[quarter]
-        if heights.get((_place.x + dx, _place.y + dy), 0):
+        front = (_place.x + dx, _place.y + dy)
+        if heights.get(front, 0) and front not in over:
             _push(hands, quarter)
         else:
-            _quarter(hands, quarter, "human")
+            _quarter(hands, quarter, "human", over)
             slid = True
     if slid:
-        _recentre(hands, "human")
+        _recentre(hands, "human", over)
 
 
 def _probe(hands, direction: str) -> bool:
@@ -1608,13 +1627,15 @@ def _origin_check(hands, log, heights, area) -> str:
     return check_position(hands)
 
 
-def _place_one(hands, log, job, held, heights) -> None:
+def _place_one(hands, log, job, held, heights, over) -> None:
     """One block, written down before A is sent. Returns when it is counted
     and seen on its cell; anything else stops, with the log saying what is
-    known."""
+    known. The picture shows the cell, not the layer: a floating block is
+    taken to be on the layer its pitch was measured for."""
     x, y, layer = job.cell
     dx, dy = DIRECTIONS[job.facing]
     step = f"cell {job.cell}"
+    pitch = FLOAT_PITCH[layer] if job.floating else PLACE_PITCH[layer]
     for attempt in (1, 2):
         # The camera looks straight down here: every way into this loop ends
         # on `_top`, so the pitch is set from there without going up first.
@@ -1622,7 +1643,7 @@ def _place_one(hands, log, job, held, heights) -> None:
         if _in_hand(hands, before) != "human":
             raise RoutineStopped("the block is no longer in hand", step=step)
         log.write("placing", cell=list(job.cell), item=job.item, stand=list(job.stand))
-        hands.stick("R", 0.0, 1.0, PLACE_PITCH[layer])
+        hands.stick("R", 0.0, 1.0, pitch)
         hands.wait(400)
         _press_if(
             hands,
@@ -1655,9 +1676,25 @@ def _place_one(hands, log, job, held, heights) -> None:
             if off < LANDED_OFF:
                 log.write("placed", cell=list(job.cell), item=job.item)
                 heights[(x, y)] = layer
+                if job.floating and layer > STOPS:
+                    over.add((x, y))
                 return
             there = (_place.x + round(seen[0]), _place.y + round(seen[1]))
             wrong = [there[0], there[1], heights.get(there, 0) + 1]
+            if job.floating:
+                # Which layer it hangs on there is not known: logged no lower
+                # than it was aimed, so that teardown searches that column
+                # from the ground up.
+                wrong[2] = max(wrong[2], layer)
+                log.write("placed", cell=wrong, item=job.item, meant=list(job.cell))
+                if not heights.get(there, 0) and wrong[2] > STOPS:
+                    over.add(there)
+                heights[there] = wrong[2]
+                raise RoutineStopped(
+                    f"the floating block for {job.cell} appeared over "
+                    f"{there}; it is logged there. Call teardown",
+                    step=step,
+                )
             log.write("placed", cell=wrong, item=job.item, meant=list(job.cell))
             heights[there] = wrong[2]
             raise _Misplaced(
@@ -1684,21 +1721,26 @@ def _place_one(hands, log, job, held, heights) -> None:
     "Build a blueprint from blueprints/ block by block, in the human form, "
     "from the cell the character stands on: that cell becomes the origin (0, "
     "0) and the footprint starts two cells east and two cells north of it. "
-    "Refuses before any input when a cell cannot be placed (nothing under it, "
-    "no free cell beside it, above 3 layers), when a block lies on a kind it "
-    "does not show on, when a block has no label picture, or when an earlier "
-    "build was not taken down. Every block is counted in the bag and seen on "
-    "its cell; a layer is photographed when it is finished. A block that "
-    "appears on another cell is broken there with Magnet Rise and placed "
-    "again, once per block. After any stop the only next step is `teardown`: "
-    "do not place blocks yourself.",
+    "A cell of layer 2 or 3 may have nothing under it down to the ground when "
+    "a block of its layer is beside it, directly or through other such cells. "
+    "Refuses before any input when a cell cannot be placed (nothing under it "
+    "otherwise, on a floating block, no free cell beside it, above 3 layers), "
+    "when a block lies on a kind it does not show on, when a block has no "
+    "label picture, or when an earlier build was not taken down. Every block "
+    "is counted in the bag and seen on its cell; a layer is photographed when "
+    "it is finished. A block that appears on another cell is broken there "
+    "with Magnet Rise and placed again, once per block; a floating one stops "
+    "the build. After any stop the only next step is `teardown`: do not place "
+    "blocks yourself.",
     blueprint=Param(str),
 )
 def build(hands, blueprint):
     plan = _blueprint(blueprint)
     cells = plans.cells(plan)
     try:
-        jobs = plans.build_order(cells, plan.width, plan.depth, FACINGS, REACH)
+        jobs = plans.build_order(
+            cells, plan.width, plan.depth, FACINGS, REACH, floats=tuple(FLOAT_PITCH)
+        )
     except plans.Unbuildable as exc:
         raise RoutineStopped(str(exc), step="plan") from None
     unseen = plans.unseen(cells, SEEN_ON)
@@ -1734,6 +1776,7 @@ def build(hands, blueprint):
         "start", blueprint=blueprint, width=plan.width, depth=plan.depth, stock=stock
     )
     heights: dict = {}
+    over: set = set()
     ring = [
         (1, 1),
         (plan.width + 2, 1),
@@ -1752,13 +1795,13 @@ def build(hands, blueprint):
         for attempt in (1, 2):
             _go(hands, job.stand, heights, area, log, avoid=(job.cell[:2],))
             if _place.facing != job.facing:
-                _turn(hands, job.facing, heights)
+                _turn(hands, job.facing, heights, over)
                 held_item = None
             if held_item != job.item or _in_hand(hands, hands.frame()) != "human":
                 take(hands, job.item, stock[job.item][0])
                 held, held_item = _start_count(hands), job.item
             try:
-                _place_one(hands, log, job, held, heights)
+                _place_one(hands, log, job, held, heights, over)
                 break
             except _Misplaced as wrong:
                 # Once per block: a second one in the wrong place has a cause
@@ -1922,15 +1965,27 @@ def _zap(hands, step: str) -> bool:
     return False
 
 
-def _transform_at(hands, log, facing: str, heights, area):
+def _face_column(hands, facing: str, heights, over=()) -> None:
+    """Human form, on the stand, the facing not known (changing back from
+    Magnet Rise leaves any): face the column in front."""
+    dx, dy = DIRECTIONS[facing]
+    if (_place.x + dx, _place.y + dy) in over:
+        # Nothing there stops a push. A half turn is made as two quarters,
+        # and those end on `facing` whatever the facing was.
+        _place.facing = _BACK[facing]
+        _turn(hands, facing, heights, over)
+    else:
+        # A step does not depend on the facing; the two pushes are what face
+        # the column.
+        _push(hands, facing)
+
+
+def _transform_at(hands, log, facing: str, heights, area, over=()):
     """On the stand, in the human form: face the column, transform and
     square the camera. Returns the picture the change back is checked with."""
     if max(abs(_place.off[0]), abs(_place.off[1])) > OFF_CENTRE:
         _centre(hands, facing, heights, area)
-    # No turn before this: a step does not depend on the facing, and changing
-    # back from Magnet Rise leaves a facing the program does not know. The
-    # two pushes are what face the column.
-    _push(hands, facing)
+    _face_column(hands, facing, heights, over)
     here = _camera_ref(hands, log)
     if _pp(here) < PP_LOW:
         _eat(hands, *PP_FOOD, 1)
@@ -2088,6 +2143,106 @@ def _take_column(hands, log, take, done: int, unsure: bool) -> None:
     log.write("emptied", column=column, k=broke, pending=pending)
 
 
+def _scan(hands, log, facing: str) -> bool:
+    """Magnet Rise, facing a column: from the ground up in short rises until
+    something is targeted. The lowest block of the column is met first (a
+    block on the ground at no rise, before the one floating over it)."""
+    # One `_descend` is four layers down; a scan can end higher than that.
+    for _ in range(3):
+        _descend(hands)
+    _pitch(hands, PITCH["mid"])
+    if YAW[facing]:
+        _yaw(hands, log, YAW[facing], 1)
+    for rise in range(SCAN_RISES + 1):
+        if rise:
+            hands.press("B", SCAN_MS)
+            hands.wait(450)
+        if _targeted(hands):
+            hands.log(routine="scan", found=rise)
+            return True
+    hands.log(routine="scan", found=None)
+    return False
+
+
+def _scan_column(hands, log, take, done: int, unsure: bool, heights, over) -> None:
+    """Magnet Rise, facing a column that is not solid from the ground up:
+    its blocks from the lowest up, each found by `_scan`, and one more scan
+    that has to find nothing."""
+    column = list(take.column)
+    total = take.count + (1 if take.maybe else 0)
+    broke, pending, empty = done, None, False
+    for number in range(done + 1, total + 1):
+        step = f"column {tuple(column)} block {number}"
+        if not _scan(hands, log, take.facing):
+            _unaim(hands, log, take.facing)
+            missing = total - number + 1
+            if missing > (1 if take.maybe else 0) + (1 if unsure else 0):
+                raise RoutineStopped(
+                    f"{step}: the log has {missing} more blocks there but "
+                    "nothing is targeted. Nothing more was broken",
+                    step=step,
+                )
+            if unsure:
+                log.write("broke", column=column, how="gone after a restart")
+                broke += 1
+            if take.maybe:
+                # Written now: a later run must not count this block again.
+                log.write("absent", column=column)
+                pending = "absent"
+            empty = True
+            break
+        log.write("breaking", column=column, block=number)
+        if not _zap(hands, step):
+            _unaim(hands, log, take.facing)
+            _untransform(hands)
+            _eat(hands, *PP_FOOD, 1)
+            # Changing back can leave another facing, and the scan breaks
+            # whatever is in front.
+            _top(hands)
+            _face_column(hands, take.facing, heights, over)
+            magnet_on(hands)
+            _square(hands)
+            # The last line stays `breaking`: only a note may lead to `broke`.
+            if not _scan(hands, log, take.facing):
+                raise RoutineStopped(
+                    f"{step}: Y gave no pick-up note, and after eating nothing "
+                    "is targeted there. Call teardown again",
+                    step=step,
+                )
+            if not _zap(hands, step):
+                raise RoutineStopped(
+                    f"{step}: Y gave no pick-up note, also after eating", step=step
+                )
+        hands.wait(600)
+        _unaim(hands, log, take.facing)
+        log.write("broke", column=column, block=number)
+        broke += 1
+        if take.maybe and number == total:
+            pending = "removed"
+    if not empty:
+        over = _scan(hands, log, take.facing)
+        _unaim(hands, log, take.facing)
+        if over:
+            raise RoutineStopped(
+                f"column {tuple(column)}: it still holds something after the "
+                f"{total} blocks of the log. Nothing more was broken",
+                step=f"column {tuple(column)} check",
+            )
+    log.write("emptied", column=column, k=broke, pending=pending)
+
+
+def _lowest(take, done: int) -> int:
+    """The lowest layer on which the column may still hold a block; 0 when
+    the log has nothing left there."""
+    if take.solid:
+        return 1 if take.count + (1 if take.maybe else 0) - done > 0 else 0
+    # Taken from the lowest up.
+    left = sorted(take.layers)[done:]
+    if take.maybe:
+        left.append(take.pending)
+    return min(left, default=0)
+
+
 def _read_log(log):
     """What the log says stands on the site: confirmed cells, the cell whose
     placing was never confirmed, blocks broken per column so far, the columns
@@ -2124,7 +2279,8 @@ def _read_log(log):
     "Take down what `build` placed, from its log, and nothing else: "
     "walks in the human form to a free cell beside each column, transforms "
     "with Magnet Rise there, breaks the column from the top down (each layer "
-    "aimed at from its own height, Y only under the break prompt), changes "
+    "aimed at from its own height, Y only under the break prompt; a column "
+    "with a floating block from the ground up instead), changes "
     "back and walks into the emptied cell. Eats 原味沙拉 when PP runs low. In "
     "a new run it first checks the position against the picture of the "
     "origin and breaks nothing if that fails. Ends by comparing the bag "
@@ -2166,12 +2322,21 @@ def teardown(hands):
     _restore_camera(hands, log)
     _ready(hands, "start")
     log.write("teardown", restart=True, check=_origin_check(hands, log, standing, area))
-    order = plans.teardown_order(left, width, depth, FACINGS, (0, 0), pending)
+    order = plans.teardown_order(
+        left, width, depth, FACINGS, (0, 0), pending, low=STOPS
+    )
+    over = {
+        take.column
+        for take in order
+        if _lowest(take, broke.get(take.column, 0)) > STOPS
+    }
     for take in order:
         done = broke.get(take.column, 0)
         step = f"column {take.column}"
         _go(hands, take.stand, standing, area, log)
-        free = _probe(hands, take.facing)
+        # A step at a column in `over` would go under it and out of sight:
+        # whether it holds its block is left to the scan.
+        free = take.column not in over and _probe(hands, take.facing)
         if free and take.count - done > 0 and unsure != take.column:
             raise RoutineStopped(
                 f"{step}: the log has {take.count - done} blocks there but the cell "
@@ -2187,10 +2352,14 @@ def teardown(hands):
             )
             standing[take.column] = 0
             continue
-        here = _transform_at(hands, log, take.facing, standing, area)
-        _take_column(hands, log, take, done, unsure == take.column)
+        here = _transform_at(hands, log, take.facing, standing, area, over)
+        if take.solid:
+            _take_column(hands, log, take, done, unsure == take.column)
+        else:
+            _scan_column(hands, log, take, done, unsure == take.column, standing, over)
         _change_back(hands, here, step)
         standing[take.column] = 0
+        over.discard(take.column)
         if not _probe(hands, take.facing):
             raise RoutineStopped(
                 f"{step}: logged as emptied but the cell cannot be walked into",
