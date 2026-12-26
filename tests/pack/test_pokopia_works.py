@@ -1882,3 +1882,18 @@ def test_a_piece_that_left_the_bag_for_another_cell_is_not_confused(world, tmp_p
     with pytest.raises(RoutineStopped, match="looks as it did before"):
         world.teardown()
     assert "Y" not in world.inputs and world.stock[CRATE] == 0
+
+
+def test_a_picture_that_is_not_written_stops_before_the_press(world, tmp_path):
+    furnish(world, tmp_path, [(CRATE, [[0, 2]], "w")])
+    cv2 = world.g["checks"].cv2
+    lost = SimpleNamespace(
+        **{name: getattr(cv2, name) for name in ("imread",)},
+        imwrite=lambda path, frame: (
+            "piece-before" not in path and cv2.imwrite(path, frame)
+        ),
+    )
+    world.g["checks"].cv2 = lost
+    with pytest.raises(RoutineStopped, match="could not write"):
+        world.build()
+    assert not world.events("putting") and not world.pieces

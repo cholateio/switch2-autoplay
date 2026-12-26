@@ -1448,7 +1448,12 @@ class _Log:
     def picture(self, name: str, frame) -> str:
         self.folder.mkdir(parents=True, exist_ok=True)
         path = self.folder / name
-        checks.cv2.imwrite(str(path), frame)
+        # Some of these say after a restart what became of a press: on disk
+        # before the log line that relies on them.
+        if not checks.cv2.imwrite(str(path), frame):
+            raise RoutineStopped(f"could not write {path}", step="picture")
+        with open(path, "rb+") as file:
+            os.fsync(file.fileno())
         return str(path)
 
 
