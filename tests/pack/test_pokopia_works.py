@@ -65,6 +65,9 @@ class World:
         self.floats: dict = {}
         self.pitch, self.scans, self.recentres = None, [], []
         self.roofed = False
+        # Magnet Rise: the rises since the last descent, the quantity the
+        # prompt shows, and (cell, rises) of every block placed in that form.
+        self.rises, self.quantity, self.high = 0, 1, []
         self.stock = {T: 70, G: 99}
         self.form, self.hand, self.context = "human", None, None
         self.inputs, self.seen, self.aims, self.transforms = [], None, [], []
@@ -96,7 +99,10 @@ class World:
             "_ready": lambda hands, step: "human",
             "_square": lambda hands: (0.0, 5, 1),
             "_empty_hand": self.empty_hand,
-            "_in_hand": lambda hands, frame: "human" if self.hand else None,
+            "_in_hand": self.in_hand,
+            "put_away": self.empty_hand,
+            "_ascend": self.ascend,
+            "_descend": self.descend,
             "take": self.take,
             "_start_count": lambda hands: object(),
             "_count_changed": self.count_changed,
@@ -192,8 +198,22 @@ class World:
         )
         self.place.facing = direction
 
-    def empty_hand(self, hands, form):
+    def empty_hand(self, hands, form=None):
         self.hand = None
+
+    def in_hand(self, hands, frame):
+        if not self.hand:
+            return None
+        if self.form == "human":
+            return "human"
+        return "one" if self.quantity == 1 else "many"
+
+    def ascend(self, hands, steps):
+        assert self.form == "magnet"
+        self.rises += steps
+
+    def descend(self, hands):
+        self.rises = 0
 
     def take(self, hands, item, page):
         self.hand = item
@@ -214,6 +234,8 @@ class World:
 
     def press_if(self, hands, button, require, step, why, confirm=None):
         assert button == "A"
+        if not require(PICTURE):
+            raise RoutineStopped(why, step=step)
         self.inputs.append("A")
         self.at_press.append(self.last_line())
         if self.kill_at == "A":
@@ -227,6 +249,22 @@ class World:
             if self.drop == "front"
             else (self.place.x + 2 * dx, self.place.y + 2 * dy)
         )
+        if self.form == "magnet":
+            layer = {3: 4, 5: 5}.get(self.rises)
+            assert layer, "placed in Magnet Rise from a height nothing was measured at"
+            self.high.append((cell, self.rises))
+            if self.drop == "front":
+                assert self.height(cell) == layer - 1, (
+                    "the rise does not fit the column"
+                )
+                self.blocks[cell].append(self.hand)
+            else:
+                # With nothing in front it stays at the height it was let go.
+                self.floats[(*cell, layer)] = self.hand
+            self.stock[self.hand] -= 1
+            self.placed_now = True
+            self.seen = (cell[0] - self.place.x, cell[1] - self.place.y)
+            return
         layer = {1200: 2, 1350: 3}.get(self.pitch)
         beside = [(cell[0] + ax, cell[1] + ay) for ax, ay in DIRS.values()]
         if self.height(cell) or layer is None:
@@ -250,11 +288,11 @@ class World:
         return self.placed_now
 
     def magnet_on(self, hands):
-        self.form = "magnet"
+        self.form, self.hand = "magnet", None
         self.transforms.append(("on", (self.place.x, self.place.y)))
 
     def untransform(self, hands):
-        self.form = "human"
+        self.form, self.hand = "human", None
         self.transforms.append(("off", (self.place.x, self.place.y)))
         return "human form again"
 
@@ -276,7 +314,7 @@ class World:
         lowest = (
             1 if self.height(self.front()) else min(self.hung(self.front()), default=0)
         )
-        return {1: 0, 2: 2, 3: 6, 4: 9}.get(lowest)
+        return {1: 0, 2: 2, 3: 6, 4: 9, 5: 13}.get(lowest)
 
     def zap(self, hands, step):
         self.inputs.append("Y")
@@ -289,7 +327,11 @@ class World:
         if self.aimed == "scan":
             # The lowest block of the column is the one met first.
             if self.height(column):
-                item = self.blocks[column].pop(0)
+                # What stood on it stays where it is, in the air.
+                item, *rest = self.blocks[column]
+                self.blocks[column] = []
+                for layer, other in enumerate(rest, start=2):
+                    self.floats[(*column, layer)] = other
             else:
                 item = self.floats.pop((*column, self.hung(column)[0]))
             self.stock[item] += 1
@@ -1094,10 +1136,121 @@ def test_a_float_that_hangs_higher_than_logged_does_not_stop_the_step_at_it(
     assert world.inputs.count("Y") == 0
 
 
-def test_a_scan_at_a_rise_of_no_measured_layer_stops(world, tmp_path):
+def test_a_float_that_hangs_much_higher_than_logged_is_not_broken(world, tmp_path):
     use_blueprint(world, tmp_path, FLOATS)
     world.build()
     world.floats[(4, 2, 4)] = world.floats.pop((4, 2, 3))
-    with pytest.raises(RoutineStopped, match="no layer it was measured for"):
+    with pytest.raises(RoutineStopped, match="on layer 4, which the log does not have"):
         world.teardown()
     assert world.floats[(4, 2, 4)] == T
+
+
+def test_a_scan_at_a_rise_of_no_measured_layer_stops(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOATS)
+    world.build()
+    world.g["_scan"] = lambda hands, log, facing: 8
+    with pytest.raises(RoutineStopped, match="no layer it was measured for"):
+        world.teardown()
+    assert world.inputs.count("Y") == 0
+
+
+TOWER = [["TT"], ["GG"], ["T."], ["G."], ["T."]]
+
+
+def test_layers_4_and_5_go_on_in_magnet_rise_and_come_down_by_a_scan(world, tmp_path):
+    use_blueprint(world, tmp_path, TOWER)
+    assert "7 blocks placed and seen" in world.build()
+    assert world.blocks[(2, 2)] == [T, G, T, G, T] and world.blocks[(3, 2)] == [T, G]
+    assert world.high == [((2, 2), 3), ((2, 2), 5)]
+    stand = world.transforms[0][1]
+    assert world.transforms == [("on", stand), ("off", stand)] * 2
+    assert world.form == "human" and world.hand is None and world.eaten == 0
+    assert "taken down: 2 columns" in world.teardown()
+    assert world.scans.count((2, 2)) == 6 and (3, 2) not in world.scans
+    assert not world.floats and not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+
+
+def test_a_low_gauge_is_filled_before_each_change_of_form(world, tmp_path):
+    use_blueprint(world, tmp_path, TOWER)
+    world.gauge = 0.1
+    world.build()
+    assert world.eaten == 2
+
+
+def test_a_high_block_that_does_not_appear_is_placed_again(world, tmp_path):
+    use_blueprint(world, tmp_path, TOWER)
+    misplace(world, 6, None)
+    assert "7 blocks" in world.build()
+    assert len(world.events("not_placed")) == 1
+    assert world.blocks[(2, 2)] == [T, G, T, G, T]
+    assert [how for how, _ in world.transforms] == ["on", "off"] * 3
+
+
+def test_a_high_block_on_another_cell_stops_the_build_and_is_taken_down(
+    world, tmp_path
+):
+    use_blueprint(world, tmp_path, TOWER)
+    misplace(world, 6)
+    with pytest.raises(RoutineStopped, match="appeared over"):
+        world.build()
+    wrong = world.events("placed")[-1]
+    assert wrong["meant"] == [2, 2, 4] and wrong["cell"][2] == 4
+    assert world.form == "human"
+    assert "taken down: 2 columns" in world.teardown()
+    assert not world.floats and not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+
+
+def test_a_quantity_that_is_not_one_stops_before_the_press(world, tmp_path):
+    use_blueprint(world, tmp_path, TOWER)
+    world.quantity = 4
+    with pytest.raises(RoutineStopped, match="no single block was in hand"):
+        world.build()
+    assert world.inputs.count("A") == 5 and world.form == "human"
+    assert world.blocks[(2, 2)] == [T, G, T]
+    assert world.events()[-1]["event"] == "placing"
+    assert "taken down: 2 columns" in world.teardown()
+    assert world.stock == {T: 70, G: 99}
+
+
+def test_a_tall_column_cut_off_half_way_is_finished_by_the_next_run(world, tmp_path):
+    use_blueprint(world, tmp_path, TOWER)
+    world.build()
+    breaks = {"n": 0}
+    old = world.zap
+
+    def zap(hands, step):
+        if world.front() == (2, 2):
+            breaks["n"] += 1
+            if breaks["n"] == 4:
+                world.kill_at = "Y after"
+        return old(hands, step)
+
+    world.g["_zap"] = zap
+    with pytest.raises(KeyboardInterrupt):
+        world.teardown()
+    assert world.hung((2, 2)) == [5]
+    world.restart()
+    world.g["_zap"] = old
+    world.teardown()
+    assert not world.floats and not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+
+
+def test_a_tall_column_with_no_note_half_way_is_faced_by_turning(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"], ["G"], ["T"], ["G"], ["T"]])
+    world.build()
+    breaks = {"n": 0}
+    old = world.zap
+
+    def zap(hands, step):
+        breaks["n"] += 1
+        world.pp = breaks["n"] != 4
+        return old(hands, step)
+
+    world.g["_zap"] = zap
+    world.teardown()
+    assert world.eaten == 1
+    assert not world.floats and not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}

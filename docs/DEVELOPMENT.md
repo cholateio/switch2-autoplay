@@ -492,10 +492,10 @@ Layers in Magnet Rise were read off side pictures by eye. A float beside nothing
 
 **Reading by day.**
 
-- The prompt row over bright ground: `擺放數量：1` scored 0.65 to 0.97 on its last columns for a 1 seen by eye (the bar is 0.85), so `_in_hand` said "many" twice; over pale sand under the top-down view the eat prompt scored 0.53 and the "in hand" prompt 0.56 with the salad in hand. Every miss stopped a routine before a press; none pressed wrongly.
+- The prompt row over bright ground: `擺放數量：1` scored 0.65 to 0.97 on its last columns for a 1 seen by eye (the bar was 0.85 then; 0.5 since the afternoon, see "`build` above layer 3"), so `_in_hand` said "many" twice; over pale sand under the top-down view the eat prompt scored 0.53 and the "in hand" prompt 0.56 with the salad in hand. Every miss stopped a routine before a press; none pressed wrongly.
 - `_pp`: the gauge is drawn yellow while 樹葉 is the selected move (read 0.0) and blue with 電磁飄浮. In Magnet Rise with sea or sky behind it, it read 0.91 to 1.08 while the gauge on the picture was nearly or fully empty. A full gauge lasted 8 to 10 minutes of Magnet Rise (full 13:58, empty 14:08; full 14:10, a sliver 14:18). Five 原味沙拉 eaten.
 
-**What `build` and `teardown` cannot do with this yet.** Floats on layers 2 and 3 are built and taken down since the same day ("`build` with floating blocks" below). Still missing: anything above layer 3 (nothing places in Magnet Rise), a block on a floating block, walking under a roof (no check works there), and which layer a Magnet Rise float lands on is known for three heights only.
+**What `build` and `teardown` cannot do with this yet.** Floats on layers 2 and 3 are built and taken down since the same day ("`build` with floating blocks" below). Layers 4 and 5 on a column are built since the same day too ("`build` above layer 3" below). Still missing: a float above layer 3, anything above layer 5, a block on a floating block, walking under a roof (no check works there), and which layer a Magnet Rise float lands on is known for three heights only.
 
 **Layers 4 and 5 on a pillar, and a scan up it** (16:28 to 16:35, local script `fixtures/pokopia/f/h1.py`). A pillar T, G, T placed as a human, then in Magnet Rise G on layer 4 (3 rises of 300 ms from the ground) and T on layer 5 (5 rises), both counted in the bag. Scans from the ground up in 100 ms rises, each breaking the lowest block left, met the five blocks at rises 0, 3, 6, 9 and 13; a sixth scan found nothing in 24 rises. Bag page 4 as before, `check_position` (+0.00, +0.01). From above the new block shows clearly (the top of the pillar changes kind), but with a block in hand `position.character` does not find the Magnet Rise form (None on all four pictures), so `position.landed` cannot be used as it is: the pictures to compare have to be taken empty-handed.
 
@@ -553,6 +553,22 @@ The four side views show both floats on their layers.
 This check was added after the run above, so build and teardown were run once more with it (16:44 to 16:56): 5 of 5 placed and seen in 367 s; taken down in 310 s with the scans at rise 3 (the layer-2 float) and rise 6 (the layer-3 float), each followed by a scan that found nothing; the bag counts as before, origin check (+0.06, +0.01), the path bare in the top-down picture.
 
 **Not tried on the console.** A float beyond or beside another float in `build` (the morning's chains were placed by hand-written steps); a float that fails to appear or appears on another cell; a restart in the middle of a scan; a scan that runs out of PP. These are covered by the model of the site in `tests/pack/test_pokopia_works.py` only. A float that appears on another cell stops the build and is logged on the layer it was aimed at: if it hangs lower than that, `teardown` stops at its column.
+
+## `build` above layer 3 (2026-12-26, late daylight)
+
+`build` places layers 4 and 5 of a column in Magnet Rise, and `teardown` takes a column higher than 3 from the ground up. Console, the routines run by `fixtures/pokopia/rt.py` and local scripts `fixtures/pokopia/f/h2.py`, `h3.py`; no model calls.
+
+**What was measured first (17:04 to 17:18).**
+
+- Changing form empties the hand, both ways: with a block in hand as a human, `_in_hand` read nothing after `magnet_on` (2 of 2), and nothing after `magnet_off` with a block in hand in Magnet Rise (2 of 2). So the block is taken after the change.
+- From the ground, pitch 650, 3 rises of 300 ms and `A` put a block on a column of 3, and 5 rises on a column of 4: counted in the bag 3 times each over the afternoon (h1, h2 and the tower below).
+- The block is seen from above in the human form: with the picture before taken before the change and the one after taken after the change back, `position.landed` read (0.03, 1.23) for layer 4 at a scale of 1.42 and (0.07, 1.26) for layer 5 at 1.60, facing north. Those scales are now `RAISED[4]` and `RAISED[5]`. The change there and back moved the character (0.01, −0.07) and (−0.02, 0.10) cell.
+- The quantity prompt by day, 10 frames per quantity in the views used (ground, 3 rises, 5 rises, top-down), over sand: its last 30 columns scored 0.848 to 0.859 for a 1, 0.228 for a 4, 0.217 to 0.226 for a 9. With the morning's 0.65 to 0.97 for a 1, the bar for "one" went from 0.85 to 0.5 (`ONE`). A 4 or a 9 at dusk or by night was not read.
+- A pillar of 5 scanned from the ground, each scan breaking the lowest block left: met at rises 0, 2 or 3, 6, 9 or 10, 13 (three pillars: h1, h2, the tower). The blocks above a broken one stay where they are.
+
+**Tower, local blueprint (2 wide, 1 deep): T, G, T, G, T on (2, 2) and T, G on (3, 2).** Build 597 s, 7 of 7 counted and seen; the two blocks in Magnet Rise were seen at (1.08, 0.00) and (1.13, −0.01) from the stand (1, 2) facing east, and took 129 s and 106 s each with the layer's picture (68 s for the layer-3 block placed as a human). Teardown 285 s: the column of 5 by six scans from (1, 2), met at rises 0, 3, 6, 10, 13 and then nothing in 16; the column of 2 by the set aims; the bag counts as before the build, origin check (−0.00, +0.08), the path bare in the top-down picture.
+
+**Not tried on the console.** A block of layer 4 or 5 that does not appear or appears elsewhere; a quantity other than 1 at the press; a stop while transformed; PP low at the change; a restart half way up a tall column; a tall column that gives no pick-up note half way (once its two lowest blocks are gone it is faced by quarter turns, as a floating block of layer 3 is). These are covered by the model of the site in `tests/pack/test_pokopia_works.py` only. A block that appears on another cell is logged there on the layer it was let go at or the top of that column, whichever is higher: if it is elsewhere, `teardown` stops at that column with nothing broken there.
 
 ## Easy to forget
 

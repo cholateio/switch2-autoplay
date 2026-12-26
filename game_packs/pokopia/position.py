@@ -170,7 +170,9 @@ def moved(a: np.ndarray, b: np.ndarray, form: str) -> tuple[float, float, float]
 
 # How much further from the middle of the screen the top of a block on layer
 # 1, 2, 3 is drawn than the ground cell under it (2026-12-05, 63 blocks).
-RAISED = {1: 1.06, 2: 1.16, 3: 1.28}
+# Layers 4 and 5 continue the same camera height; two blocks each were read
+# 1.08 to 1.26 cells from the stand, along its facing (2026-12-26).
+RAISED = {1: 1.06, 2: 1.16, 3: 1.28, 4: 1.42, 5: 1.60}
 REACH_PX = 320
 APPEARED = 5000
 

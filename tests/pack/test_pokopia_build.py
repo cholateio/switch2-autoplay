@@ -324,3 +324,21 @@ def test_stand_for_is_the_nearest_free_cell_beside_a_column():
     # Walled in on all four sides: nowhere to stand.
     heights.update({(2, 3): 1, (4, 3): 1, (3, 4): 1})
     assert build.stand_for((3, 3), heights, area, ALL, (0, 0)) is None
+
+
+def test_a_column_goes_as_high_as_the_reach_and_floats_only_where_measured():
+    tower = custom([["T"], ["G"], ["T"], ["G"], ["T"]])
+    jobs = build.build_order(build.cells(tower), 1, 1, ALL, 5, floats=(2, 3))
+    assert [job.cell for job in jobs] == [(2, 2, layer) for layer in range(1, 6)]
+    assert len({(job.stand, job.facing) for job in jobs}) == 1
+    (take,) = build.teardown_order([job.cell for job in jobs], 1, 1, ALL, (0, 0))
+    assert take.solid and take.layers == (1, 2, 3, 4, 5)
+
+    with pytest.raises(build.Unbuildable) as caught:
+        build.build_order(build.cells(tower), 1, 1, ALL, 4, floats=(2, 3))
+    assert caught.value.cells == {(2, 2, 5): "above the reach of 4 layers"}
+
+    high = custom([["T."], ["G."], ["T."], ["GT"]])
+    with pytest.raises(build.Unbuildable) as caught:
+        build.build_order(build.cells(high), 2, 1, ALL, 5, floats=(2, 3))
+    assert caught.value.cells == {(3, 2, 4): "nothing under it"}

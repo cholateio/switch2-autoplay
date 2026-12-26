@@ -64,6 +64,9 @@ SQUARE = 0.7
 SQUARE_ROUNDS = 6
 # Scores of the white lettering: the same prompt 0.99 to 1.0, another one at most 0.67.
 SEEN = 0.85
+# The last columns of the quantity prompt: a 1 read 0.65 to 0.97 over bright
+# ground by day, a 4 or a 9 0.22 to 0.23 (2026-12-26, 30 frames each).
+ONE = 0.5
 STANDING = 130
 # A wall decoration seen from one cell back was outlined 92 px high.
 LOW = 60
@@ -210,7 +213,7 @@ def _in_hand(hands, frame) -> str | None:
     item in the human form's hand. None: nothing."""
     count = hands.template("prompt_count1.png")
     if checks.prompt_score(frame, count) >= SEEN:
-        return "one" if checks.prompt_tail_score(frame, count, 30) >= SEEN else "many"
+        return "one" if checks.prompt_tail_score(frame, count, 30) >= ONE else "many"
     return "human" if _prompt(hands, frame, "spit") else None
 
 
@@ -1317,6 +1320,9 @@ SEEN_ON = {(_T, GROUND), (_G, _T), (_T, _G)}
 FACINGS = ("n", "e", "s", "w")
 _BACK = {"n": "s", "s": "n", "e": "w", "w": "e"}
 REACH = 3
+# Above REACH a block goes on in Magnet Rise: the rises of RISE_MS from the
+# ground that put it on a column of 3 and of 4 (2026-12-26, 3 blocks each).
+RISES = {4: 3, 5: 5}
 PLACE_PITCH = {1: 650, 2: 650, 3: 1350}
 # Human form, nothing under the cell down to the ground and a block of its
 # layer beside it: the pitch that puts the preview on that layer (2026-12-26).
@@ -1328,11 +1334,12 @@ STOPS = 2
 # on layer 2 showed the break prompt at rise 2 or 3, on layer 3 at rise 6 to 8
 # (2026-12-26). The set aims of AIM miss such a block.
 SCAN_MS = 100
-SCAN_RISES = 12
+SCAN_RISES = 16
 # The rises at which a scan first meets a block of each layer when nothing
-# of the column is lower: 0 on the ground (2 scans), 2 or 3 on layer 2 (7),
-# 6 on layer 3 (5). Layer 4 was met at rise 9 (1), so 8 is no layer's.
-SCAN_AT = {1: (0, 1), 2: (2, 4), 3: (5, 7)}
+# of the column is lower: 0 on the ground (4 scans), 2 or 3 on layer 2 (9),
+# 6 on layer 3 (7), 9 or 10 on layer 4 (3), 13 on layer 5 (3). A block of
+# layer 3 keeps the prompt up to rise 8, so 8 is no layer's.
+SCAN_AT = {1: (0, 1), 2: (2, 4), 3: (5, 7), 4: (9, 10), 5: (12, 14)}
 # Magnet Rise, from ground level: rises and pitch that target each layer of
 # the column in front. Layer 4 is aimed at only to see that it is empty.
 AIM = {1: (1, 350), 2: (2, 650), 3: (3, 650), 4: (4, 650)}
@@ -1721,20 +1728,120 @@ def _place_one(hands, log, job, held, heights, over) -> None:
     )
 
 
+def _place_high(hands, log, job, page: int, heights, over) -> None:
+    """One block above REACH, in Magnet Rise from the ground. Changing form
+    empties the hand both ways: the item is taken after the change, and the
+    picture the block is seen in is taken after the change back. Returns in
+    the human form, facing the column, when the block is counted and seen on
+    its cell; anything else stops, in the human form where it can, with the
+    log saying what is known."""
+    x, y, layer = job.cell
+    dx, dy = DIRECTIONS[job.facing]
+    step = f"cell {job.cell}"
+    for attempt in (1, 2):
+        if _in_hand(hands, hands.frame()) is not None:
+            put_away(hands)
+        here = _camera_ref(hands, log)
+        if _pp(here) < PP_LOW:
+            _eat(hands, *PP_FOOD, 1)
+        magnet_on(hands)
+        try:
+            _square(hands)
+            take(hands, job.item, page)
+            held = _start_count(hands)
+            _descend(hands)
+            _pitch(hands, PITCH["mid"])
+            _ascend(hands, RISES[layer])
+            hands.wait(300)
+            log.write(
+                "placing", cell=list(job.cell), item=job.item, stand=list(job.stand)
+            )
+            _press_if(
+                hands,
+                "A",
+                lambda frame: _in_hand(hands, frame) == "one",
+                step,
+                "no single block was in hand when A was about to be sent",
+            )
+            hands.wait(1300)
+            try:
+                counted = _count_changed(hands, held, step)
+            except RoutineStopped as stop:
+                _close_bag(hands)
+                raise RoutineStopped(
+                    f"{stop} Stopped at {step}: whether it was placed is not "
+                    "known; the bag is closed",
+                    step=step,
+                ) from None
+        except RoutineStopped:
+            # `teardown` starts from the human form. One `_descend` is four
+            # layers down.
+            for _ in range(2):
+                _descend(hands)
+            _untransform(hands)
+            raise
+        for _ in range(2):
+            _descend(hands)
+        after = _change_back(hands, here, step)
+        # Changing back can leave another facing.
+        _push(hands, job.facing)
+        seen = position.landed(here, after, "human", layer)
+        hands.log(
+            routine="build",
+            cell=list(job.cell),
+            attempt=attempt,
+            counted=counted,
+            seen=None if seen is None else [round(seen[0], 2), round(seen[1], 2)],
+        )
+        if counted and seen is not None:
+            if max(abs(seen[0] - dx), abs(seen[1] - dy)) < LANDED_OFF:
+                log.write("placed", cell=list(job.cell), item=job.item)
+                heights[(x, y)] = layer
+                return
+            # Which layer it is on there is not known: logged no lower than
+            # the height it was let go at, so that `teardown` searches that
+            # column from the ground up and stops if it is elsewhere.
+            there = (_place.x + round(seen[0]), _place.y + round(seen[1]))
+            wrong = [there[0], there[1], max(heights.get(there, 0) + 1, layer)]
+            log.write("placed", cell=wrong, item=job.item, meant=list(job.cell))
+            if not heights.get(there, 0):
+                over.add(there)
+            heights[there] = wrong[2]
+            raise RoutineStopped(
+                f"the block for {job.cell} appeared over {there}; it is logged "
+                "there. Call teardown",
+                step=step,
+            )
+        if not counted and seen is None:
+            log.write("not_placed", cell=list(job.cell), attempt=attempt)
+            continue
+        raise RoutineStopped(
+            f"the count {'changed' if counted else 'did not change'} but the picture "
+            f"{'shows nothing new' if seen is None else 'shows a new block'}: whether "
+            f"{job.cell} holds a block is not known. Call teardown",
+            step=step,
+        )
+    raise RoutineStopped(
+        f"two presses placed nothing on {job.cell}. Call teardown", step=step
+    )
+
+
 @routine(
-    "Build a blueprint from blueprints/ block by block, in the human form, "
-    "from the cell the character stands on: that cell becomes the origin (0, "
-    "0) and the footprint starts two cells east and two cells north of it. "
+    "Build a blueprint from blueprints/ block by block from the cell the "
+    "character stands on: that cell becomes the origin (0, 0) and the "
+    "footprint starts two cells east and two cells north of it. Layers 1 to 3 "
+    "are placed in the human form, layers 4 and 5 in Magnet Rise (it changes "
+    "form at the stand and back, and eats 原味沙拉 when PP is low). "
     "A cell of layer 2 or 3 may have nothing under it down to the ground when "
     "a block of its layer is beside it, directly or through other such cells. "
     "Refuses before any input when a cell cannot be placed (nothing under it "
-    "otherwise, on a floating block, no free cell beside it, above 3 layers), "
+    "otherwise, on a floating block, no free cell beside it, above 5 layers), "
     "when a block lies on a kind it does not show on, when a block has no "
     "label picture, or when an earlier build was not taken down. Every block "
     "is counted in the bag and seen on its cell; a layer is photographed when "
     "it is finished. A block that appears on another cell is broken there "
-    "with Magnet Rise and placed again, once per block; a floating one stops "
-    "the build. After any stop the only next step is `teardown`: do not place "
+    "with Magnet Rise and placed again, once per block; a floating one or one "
+    "of layer 4 or 5 stops the build. After any stop the only next step is `teardown`: do not place "
     "blocks yourself.",
     blueprint=Param(str),
 )
@@ -1743,7 +1850,12 @@ def build(hands, blueprint):
     cells = plans.cells(plan)
     try:
         jobs = plans.build_order(
-            cells, plan.width, plan.depth, FACINGS, REACH, floats=tuple(FLOAT_PITCH)
+            cells,
+            plan.width,
+            plan.depth,
+            FACINGS,
+            max(RISES),
+            floats=tuple(FLOAT_PITCH),
         )
     except plans.Unbuildable as exc:
         raise RoutineStopped(str(exc), step="plan") from None
@@ -1801,6 +1913,10 @@ def build(hands, blueprint):
             if _place.facing != job.facing:
                 _turn(hands, job.facing, heights, over)
                 held_item = None
+            if job.cell[2] > REACH:
+                _place_high(hands, log, job, stock[job.item][0], heights, over)
+                held_item = None
+                break
             if held_item != job.item or _in_hand(hands, hands.frame()) != "human":
                 take(hands, job.item, stock[job.item][0])
                 held, held_item = _start_count(hands), job.item
@@ -1998,16 +2114,19 @@ def _transform_at(hands, log, facing: str, heights, area, over=()):
     return here
 
 
-def _change_back(hands, here, step: str) -> None:
+def _change_back(hands, here, step: str):
+    """Returns the top-down picture taken after the change."""
     _untransform(hands)
     _top(hands)
-    got = position.moved(here, _rest(hands), "human")
+    after = _rest(hands)
+    got = position.moved(here, after, "human")
     if got is None or max(abs(got[0]), abs(got[1])) >= STAND_SLIDE:
         raise RoutineStopped(
             f"{step}: after changing back the character is not where it stood",
             step=step,
         )
     _place.off = [_place.off[0] + got[0], _place.off[1] + got[1]]
+    return after
 
 
 def _take_back(hands, log, wrong: _Misplaced, heights, area) -> None:
@@ -2258,7 +2377,10 @@ def _scan_column(hands, log, take, done: int, unsure: bool, heights, over) -> No
             _untransform(hands)
             _eat(hands, *PP_FOOD, 1)
             # Changing back can leave another facing, and the scan breaks
-            # whatever is in front.
+            # whatever is in front. With its low blocks gone the column no
+            # longer stops a push.
+            if layer > STOPS:
+                over.add(take.column)
             _top(hands)
             _face_column(hands, take.facing, heights, over)
             magnet_on(hands)
@@ -2292,15 +2414,22 @@ def _scan_column(hands, log, take, done: int, unsure: bool, heights, over) -> No
     log.write("emptied", column=column, k=broke, pending=pending)
 
 
-def _lowest(take, done: int) -> int:
-    """The lowest layer on which the column may still hold a block; 0 when
-    the log has nothing left there."""
-    if take.solid:
+def _scanned(take) -> bool:
+    """Whether the column is taken from the ground up by `_scan_column`: one
+    that is not solid, or is higher than the set aims of `_take_column`."""
+    return not take.solid or take.count + (1 if take.maybe else 0) > REACH
+
+
+def _lowest(take, done: int, unsure: bool = False) -> int:
+    """The lowest layer on which the column surely still holds a block, or
+    may when nothing there is sure; 0 when the log has nothing left there.
+    `unsure`: the block a `breaking` was written for may be gone."""
+    if not _scanned(take):
         return 1 if take.count + (1 if take.maybe else 0) - done > 0 else 0
     # Taken from the lowest up.
-    left = sorted(take.layers)[done:]
-    if take.maybe:
-        left.append(take.pending)
+    left = sorted([*take.layers, *([take.pending] if take.maybe else [])])[done:]
+    if unsure and len(left) > 1:
+        left = left[1:]
     return min(left, default=0)
 
 
@@ -2389,7 +2518,7 @@ def teardown(hands):
     over = {
         take.column
         for take in order
-        if _lowest(take, broke.get(take.column, 0)) > STOPS
+        if _lowest(take, broke.get(take.column, 0), unsure == take.column) > STOPS
     }
     for take in order:
         done = broke.get(take.column, 0)
@@ -2414,7 +2543,7 @@ def teardown(hands):
             standing[take.column] = 0
             continue
         here = _transform_at(hands, log, take.facing, standing, area, over)
-        if take.solid:
+        if not _scanned(take):
             _take_column(hands, log, take, done, unsure == take.column)
         else:
             _scan_column(hands, log, take, done, unsure == take.column, standing, over)
