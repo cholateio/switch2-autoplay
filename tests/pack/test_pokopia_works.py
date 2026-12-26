@@ -1281,3 +1281,15 @@ def test_a_stop_in_the_bag_while_transformed_ends_in_the_human_form(
     world.g[failing] = old
     assert "taken down: 2 columns" in world.teardown()
     assert world.stock == {T: 70, G: 99}
+
+
+def test_a_descent_that_fails_while_transformed_still_changes_back(world, tmp_path):
+    use_blueprint(world, tmp_path, TOWER)
+
+    def fail(hands):
+        raise RoutineStopped("the placing context is gone", step="descend 1")
+
+    world.g["_descend"] = fail
+    with pytest.raises(RoutineStopped, match="the placing context is gone"):
+        world.build()
+    assert world.form == "human" and world.transforms[-1][0] == "off"
