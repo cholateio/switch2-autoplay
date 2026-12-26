@@ -1869,3 +1869,16 @@ def test_changing_back_on_ground_without_a_match_is_no_stop_in_one_form(world):
     world.g["_change_back"](Hands(world), PICTURE, "step")
     with pytest.raises(RoutineStopped, match="not where it stood"):
         world.g["_change_back"](Hands(world), PICTURE, "step", "carrying")
+
+
+def test_a_piece_that_left_the_bag_for_another_cell_is_not_confused(world, tmp_path):
+    furnish(world, tmp_path, [(CRATE, [[0, 2]], "w")])
+    unchanged = {(e, n): 0.0 for e in (-1, 0, 1) for n in (-1, 0, 1)}
+    world.g["position"].covered = lambda before, after, form: unchanged
+    with pytest.raises(RoutineStopped, match="is not seen on"):
+        world.build()
+    world.restart()
+    # A crate is offered in front, but the cell looks as it did before.
+    with pytest.raises(RoutineStopped, match="looks as it did before"):
+        world.teardown()
+    assert "Y" not in world.inputs and world.stock[CRATE] == 0

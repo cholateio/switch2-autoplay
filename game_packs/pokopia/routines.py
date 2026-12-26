@@ -1385,6 +1385,8 @@ GROUND = ("普通的土",)
 PIECE_PITCH = 350
 # The count of a piece before the press that puts it down or picks it up.
 PIECE_COUNT = "piece-count.png"
+# The view from the stand before a piece is put down.
+PIECE_BEFORE = "piece-before.png"
 PLACE_PITCH = {1: 650, 2: 650, 3: 1350}
 # Human form, nothing under the cell down to the ground and a block of its
 # layer beside it: the pitch that puts the preview on that layer (2026-12-26).
@@ -2407,6 +2409,7 @@ def _put(hands, log, put, heights, area, over, soft) -> None:
         raise RoutineStopped(f"{put.item} is not in the bag. Call teardown", step=step)
     take(hands, put.item, was[0][0])
     log.picture(PIECE_COUNT, was[1] * 255)
+    log.picture(PIECE_BEFORE, before)
     log.write(
         "putting",
         item=put.item,
@@ -2515,6 +2518,20 @@ def _take_up(hands, log, piece, standing, area, over, soft) -> None:
     if _place.facing is None:
         _place.facing = _BACK[piece["facing_to"]]
     _turn(hands, piece["facing_to"], standing, over, soft)
+    if piece["open"] == "putting":
+        # It left the bag, but nothing has said yet that it lies here: what is
+        # in front may have been there before.
+        before = checks.cv2.imread(str(log.folder / PIECE_BEFORE))
+        seen = None
+        if before is not None:
+            seen = position.covered(before, _rest(hands), "human")
+        front = DIRECTIONS[piece["facing_to"]]
+        if seen is None or seen[front] < position.COVERED:
+            raise RoutineStopped(
+                f"{step}: it left the bag, but the cell looks as it did before. "
+                "Nothing was taken",
+                step=step,
+            )
     was = _stack(hands, item)
     _pitch(hands, PIECE_PITCH)
     hands.wait(400)
