@@ -75,7 +75,7 @@ class World:
         # are no longer what they were; the stacks no blueprint names; and
         # whether the last A brought a pick-up note.
         self.mode, self.ground, self.spare = False, {}, {SOIL: 34}
-        self.noted = False
+        self.noted, self.glances = False, 0
         self.stock = {T: 70, G: 99}
         self.form, self.hand, self.context = "human", None, None
         self.inputs, self.seen, self.aims, self.transforms = [], None, [], []
@@ -114,6 +114,8 @@ class World:
             "_mode": self.read_mode,
             "_note": lambda hands: self.noted,
             "_stack": self.stack,
+            "_glance": self.glance,
+            "_pictured": lambda hands, marks: marks,
             "take": self.take,
             "_start_count": lambda hands: object(),
             "_count_changed": self.count_changed,
@@ -136,7 +138,7 @@ class World:
         g.update(patches)
         g["checks"].count_mark = lambda frame, cell: self.mark()
         g["position"].landed = lambda before, after, form, layer=1: self.seen
-        g["position"].moved = lambda a, b, form: (0.0, 0.0, 1.0)
+        g["position"].moved = lambda a, b, form, form_b=None: (0.0, 0.0, 1.0)
         g["position"].quarter = lambda kept, now: self.turned if self.readable else None
         self.place.origin = None
         self.place.x = self.place.y = 0
@@ -198,7 +200,10 @@ class World:
         return "position confirmed"
 
     def step(self, hands, direction, form, step, loose=False):
-        assert self.form == "human", "walked while transformed"
+        assert self.form == form, "a step read for the other form"
+        assert form == "human" or not (any(self.blocks.values()) or self.rises), (
+            "walked in Magnet Rise with blocks about or off the ground"
+        )
         dx, dy = DIRS[direction]
         there = (self.place.x + dx, self.place.y + dy)
         if self.stops(there) or there in self.ghost:
@@ -238,7 +243,20 @@ class World:
         if not self.count(item):
             return None
         self.cursor = item
-        return (4, 1, {T: 2, G: 4, SOIL: 10}[item]), self.mark()
+        self.hand = None
+        return (4, 1, {T: 2, G: 4, SOIL: 10}[item]), self.mark(), None
+
+    def glance(self, hands, marks):
+        """One look tells while every stack was and is there."""
+        if None in marks.values() or not all(map(self.count, marks)):
+            self.context, self.hand = "bag", None
+            return None
+        self.glances += 1
+        held, now = self.hand, {}
+        for kind in marks:
+            now[kind] = self.stack(hands, kind)
+        self.hand = held
+        return now
 
     def ascend(self, hands, steps):
         assert self.form == "magnet"
@@ -1356,16 +1374,16 @@ def test_a_sunk_layer_replaces_the_ground_and_teardown_puts_it_back(world, tmp_p
     assert world.spare == {SOIL: 36} and world.stock == {T: 68, G: 98}
     assert world.mode is False and world.form == "human"
     assert [line["was"] for line in world.events("replaced")] == [SOIL, SOIL]
-    # Every swap from on top of its cell, each with its own change of form.
-    # From the end nearest the stand of the picture taken before.
-    assert [at for how, at in world.transforms if how == "on"] == [(3, 2), (2, 2)]
+    # Both cells in one change of form, from the end nearest the stand of the
+    # picture taken before.
+    assert world.transforms == [("on", (3, 2)), ("off", (2, 2))]
     world.transforms.clear()
     assert "2 ground cells put back as they were" in world.teardown()
     assert world.ground == {(2, 2): SOIL, (3, 2): SOIL}
     assert world.spare == {SOIL: 34} and world.stock == {T: 70, G: 99}
     assert world.mode is False and world.form == "human"
     # The block first, then the ground in the reverse of the order it was laid.
-    assert [at for how, at in world.transforms if how == "on"][-2:] == [(2, 2), (3, 2)]
+    assert world.transforms[-2:] == [("on", (2, 2)), ("off", (3, 2))]
 
 
 def test_a_blueprint_of_ground_cells_alone_is_built_and_put_back(world, tmp_path):
@@ -1530,3 +1548,88 @@ def test_a_run_cut_off_on_the_last_block_of_a_stack_is_settled(world, tmp_path):
     assert "1 ground cells put back as they were" in out
     assert world.spare == {T: 1, SOIL: 34} and world.mode is False
     assert world.ground == {(2, 2): SOIL}
+
+
+def test_a_floor_is_laid_in_runs_of_one_kind_and_a_limited_length(world, tmp_path):
+    use_blueprint(world, tmp_path, [["TTTTTTTG", "TTTTTTTG"]], sunk=1)
+    world.g["RUN"] = 4
+    assert "16 ground cells replaced" in world.build()
+    on = [at for how, at in world.transforms if how == "on"]
+    # Seven T as four and three, the two G at the turn, seven T again.
+    assert len(on) == 5 and world.glances == 16
+    assert sorted(world.ground.values()) == sorted([T] * 14 + [G] * 2)
+    assert "16 ground cells put back as they were" in world.teardown()
+    assert set(world.ground.values()) == {SOIL}
+    assert world.spare == {SOIL: 34} and world.stock == {T: 70, G: 99}
+
+
+def test_a_run_cut_off_on_its_second_cell_is_settled(world, tmp_path):
+    use_blueprint(world, tmp_path, [["TTT"]], sunk=1)
+    real = world.g["_keep_counts"]
+    kept = []
+
+    def keep(log, marks):
+        real(log, marks)
+        kept.append(1)
+        if len(kept) == 2:
+            world.kill_at = "A after"
+
+    world.g["_keep_counts"] = keep
+    with pytest.raises(KeyboardInterrupt):
+        world.build()
+    assert len(world.ground) == 2
+    world.restart()
+    world.g["_keep_counts"] = real
+    out = world.teardown()
+    assert len(world.events_kept(out, "replaced")) == 2
+    assert "2 ground cells put back as they were" in out
+    assert set(world.ground.values()) == {SOIL}
+    assert world.spare == {SOIL: 34} and world.stock == {T: 70, G: 99}
+
+
+def test_a_stack_used_up_inside_a_run_stops_and_is_taken_back(world, tmp_path):
+    use_blueprint(world, tmp_path, [["TTT"]], sunk=1)
+    world.spare = {T: 2, SOIL: 34}
+    del world.stock[T]
+    with pytest.raises(RoutineStopped, match="is used up after"):
+        world.build()
+    assert len(world.ground) == 2
+    assert world.mode is False and world.form == "human"
+    assert "2 ground cells put back as they were" in world.teardown()
+    assert world.spare == {T: 2, SOIL: 34}
+
+
+def test_a_glance_compares_with_pictures_taken_with_the_cursor_where_it_is(monkeypatch):
+    """The cell under the cursor is lit: the ground's picture from a look-up
+    of its own is not alike with what one look at the held item shows."""
+    scope = load_routines(PACK / "routines.py")["build"].run.__globals__
+    count = [70, 34]
+    cells = {(1, 2): (T, 0), (1, 10): (SOIL, 1)}
+
+    def icon(frame, cell):
+        picture = np.arange(64, dtype=np.uint8).reshape(8, 8) * (
+            2 if cell[1] == 2 else 3
+        )
+        return picture + (40 if cell == frame else 0)
+
+    def mark(frame, cell):
+        number = count[cells[cell][1]]
+        return np.random.default_rng(number).integers(0, 2, (32, 32), np.uint8)
+
+    monkeypatch.setattr(scope["checks"], "cell_icon", icon)
+    monkeypatch.setattr(scope["checks"], "count_mark", mark)
+    # The frame stands for where the cursor is: on the held item.
+    monkeypatch.setitem(scope, "_bag_cell", lambda hands, step: ((1, 2), 4, (1, 2)))
+    monkeypatch.setitem(scope, "_retake", lambda hands, step: None)
+    looked_up = {
+        kind: ((4, *cell), mark(cell, cell), icon(cell, cell))
+        for cell, (kind, _) in cells.items()
+    }
+    assert scope["_glance"](None, looked_up) is None
+    marks = scope["_pictured"](None, looked_up)
+    count[:] = [69, 35]
+    now = scope["_glance"](None, marks)
+    assert [scope["_same_stack"](marks[k], now[k]) for k in (T, SOIL)] == [False, False]
+    count[:] = [69, 35]
+    again = scope["_glance"](None, now)
+    assert [scope["_same_stack"](now[k], again[k]) for k in (T, SOIL)] == [True, True]

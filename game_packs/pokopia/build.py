@@ -125,6 +125,22 @@ def floor_order(spots, start: Spot = (0, 0)) -> list[Spot]:
     return order
 
 
+def runs(cells, most: int) -> list[tuple[list[Spot], object]]:
+    """`cells`, pairs of a spot and what is to be done there, cut where the
+    next spot is not beside the last one or wants something else, and after
+    `most`: (spots, what)."""
+    found: list[tuple[list[Spot], object]] = []
+    for spot, what in cells:
+        if found:
+            spots, same = found[-1]
+            apart = abs(spot[0] - spots[-1][0]) + abs(spot[1] - spots[-1][1])
+            if same == what and apart == 1 and len(spots) < most:
+                spots.append(spot)
+                continue
+        found.append(([spot], what))
+    return found
+
+
 def site(width: int, depth: int) -> tuple[int, int, int, int]:
     """The cells the character may use, inclusive: (x0, y0, x1, y1). One ring
     around the footprint, and the origin two cells out from its corner."""

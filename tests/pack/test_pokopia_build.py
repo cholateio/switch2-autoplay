@@ -380,3 +380,17 @@ def test_the_ground_is_replaced_row_by_row_from_the_near_end():
         (2, 3),
     ]
     assert build.floor_order([(2, 2), (3, 2)], (5, 1)) == [(3, 2), (2, 2)]
+
+
+def test_runs_are_cut_by_distance_kind_and_length():
+    cells = [((2, 2), T), ((3, 2), T), ((3, 3), T), ((2, 3), G), ((5, 3), G)]
+    assert build.runs(cells, 12) == [
+        ([(2, 2), (3, 2), (3, 3)], T),
+        ([(2, 3)], G),
+        ([(5, 3)], G),
+    ]
+    assert [spots for spots, _ in build.runs(cells[:3], 2)] == [
+        [(2, 2), (3, 2)],
+        [(3, 3)],
+    ]
+    assert build.runs([], 12) == []

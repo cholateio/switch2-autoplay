@@ -153,19 +153,25 @@ def ground_shift(a: np.ndarray, b: np.ndarray, form: str) -> tuple[float, float,
     return float(dx), float(dy), len(group) / tried
 
 
-def moved(a: np.ndarray, b: np.ndarray, form: str) -> tuple[float, float, float] | None:
+def moved(
+    a: np.ndarray, b: np.ndarray, form: str, form_b: str | None = None
+) -> tuple[float, float, float] | None:
     """How many cells the character moved over the ground from `a` to `b`:
     (east, north, how sure). The camera follows only part of the way, so it
-    is the character's move on screen, brought down to the ground by HEAD,
-    minus the ground's. None when the character is not found in either
-    picture."""
-    before, after = character(a, form), character(b, form)
+    is the character's place on screen, brought down to the ground by HEAD,
+    minus the ground's. `form_b` when `b` shows another form than `a`. None
+    when the character is not found in either picture."""
+    form_b = form_b or form
+    before, after = character(a, form), character(b, form_b)
     if before is None or after is None:
         return None
     dx, dy, response = ground_shift(a, b, form)
-    east = ((after[0] - before[0]) / HEAD[form] - dx) / CELL
-    north = -((after[1] - before[1]) / HEAD[form] - dy) / CELL
-    return east, north, response
+
+    def ground(at, who):
+        return 960 + (at[0] - 960) / HEAD[who], 540 + (at[1] - 540) / HEAD[who]
+
+    (x0, y0), (x1, y1) = ground(before, form), ground(after, form_b)
+    return (x1 - x0 - dx) / CELL, -(y1 - y0 - dy) / CELL, response
 
 
 # How much further from the middle of the screen the top of a block on layer
