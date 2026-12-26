@@ -497,6 +497,8 @@ Layers in Magnet Rise were read off side pictures by eye. A float beside nothing
 
 **What `build` and `teardown` cannot do with this yet.** `build_order` refuses a cell with nothing under it and anything above layer 3; nothing places in Magnet Rise; walking has no check that works under a roof; which layer a Magnet Rise float lands on is known for three heights only; `teardown` aims with `AIM`, which misses floats.
 
+**Layers 4 and 5 on a pillar, and a scan up it** (16:28 to 16:35, local script `fixtures/pokopia/f/h1.py`). A pillar T, G, T placed as a human, then in Magnet Rise G on layer 4 (3 rises of 300 ms from the ground) and T on layer 5 (5 rises), both counted in the bag. Scans from the ground up in 100 ms rises, each breaking the lowest block left, met the five blocks at rises 0, 3, 6, 9 and 13; a sixth scan found nothing in 24 rises. Bag page 4 as before, `check_position` (+0.00, +0.01). From above the new block shows clearly (the top of the pillar changes kind), but with a block in hand `position.character` does not find the Magnet Rise form (None on all four pictures), so `position.landed` cannot be used as it is: the pictures to compare have to be taken empty-handed.
+
 ## Digging and replacing the ground (2026-12-26, daylight)
 
 Console, fixed inputs, no model calls (local scripts `fixtures/pokopia/f/g1.py` to `g11.py`, pictures `fixtures/pokopia/lab/d/g*.jpg`). Three cells of the sand path beside the origin were changed and put back, one at a time: bag page 4 shows the same 24 counts before and after (時尚石頭地磚, T, 70; 普通的土 34), `check_position` read (−0.01, +0.04), and the top-down picture shows the path as it was. "Ground level" is after `_descend`; a rise here is `B` for 100 ms. One 原味沙拉 eaten.
