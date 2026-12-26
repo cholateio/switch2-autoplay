@@ -497,6 +497,29 @@ Layers in Magnet Rise were read off side pictures by eye. A float beside nothing
 
 **What `build` and `teardown` cannot do with this yet.** `build_order` refuses a cell with nothing under it and anything above layer 3; nothing places in Magnet Rise; walking has no check that works under a roof; which layer a Magnet Rise float lands on is known for three heights only; `teardown` aims with `AIM`, which misses floats.
 
+## Digging and replacing the ground (2026-12-26, daylight)
+
+Console, fixed inputs, no model calls (local scripts `fixtures/pokopia/f/g1.py` to `g11.py`, pictures `fixtures/pokopia/lab/d/g*.jpg`). Three cells of the sand path beside the origin were changed and put back, one at a time: bag page 4 shows the same 24 counts before and after (時尚石頭地磚, T, 70; 普通的土 34), `check_position` read (−0.01, +0.04), and the top-down picture shows the path as it was. "Ground level" is after `_descend`; a rise here is `B` for 100 ms. One 原味沙拉 eaten.
+
+| Form, in hand | Aim | Result |
+| --- | --- | --- |
+| Magnet Rise, nothing | Ground level or one rise, pitch 350, bare ground in front | The break prompt shows and the game draws its dashed square flat on the ground cell in front; `checks.outline` found none. Two to five rises: no prompt (three rises are about the one 300 ms rise of the layer-1 aim). Pitch 650: no prompt at any of the six heights |
+| Magnet Rise, nothing | The same, `Y` once at ground level | Note 「普通的土 ×1」, its stack 34 to 35, a hole one cell deep in front. No prompt at that aim afterwards |
+| Magnet Rise, T, ordinary mode | Ground level, pitch 350, the hole in front | The preview stood on the character's own cell; `A` put the block there on layer 1 with the character on top of it, not in the hole (counted) |
+| Magnet Rise, T, replace mode | Pitch 350, ground level to three rises | The ground cell under the character is drawn as T. Four or five rises, or pitch 650 at any of the six heights: a dashed box and nothing drawn as T |
+| Magnet Rise, T, replace mode | Ground level, pitch 350, `A` | The cell under the character became T, level with the ground. Note 「普通的土 ×1」; T 69 to 68, 普通的土 35 to 36 |
+| Magnet Rise, 普通的土, replace mode | The same, standing on the T cell | The cell is soil again. Note 「時尚石頭地磚 ×1」; both counts back |
+| Human, 普通的土 | On the cell beside the hole, facing it, pitch 650 and 1000 | The preview stood one layer above the hole (not placed) |
+| Human, 普通的土 | The same, pitch 350, `A` | The preview stood in the hole and the block filled it: counted, sand again from above |
+
+**Replace mode.** `RS` with a block in hand in Magnet Rise. The third entry of the prompt row names the mode that `RS` changes to: 「變更模式：替換」 in the ordinary mode, 「變更模式：噴出」 while replacing. A picture cut from the second scored 0.99 to 1.00 on 12 frames in replace mode and 0.72 on 12 in the ordinary mode. The human form's prompt row has no such entry (「收起」「調整位置」「噴出」), and `RS` there changed nothing on the picture.
+
+**Beside a hole.** `face` to the west on the cell east of the hole stopped while recentring: the turn read a slide of 0.36 cell toward the hole, the step east after it 1.61 cells where 1.36 was expected. A loose step back west read 1.20 (match 1.00) and ended beside the hole, where the pictures above were taken. Not explained. The steps onto and off the replaced cell read as usual.
+
+**Not tried.** Replacing a standing block or the ground cell in front; replace mode with a quantity of 4 or 9; breaking ground as a human; a hole more than one deep; grass ground; whether the mode stays on through a change of item or form.
+
+**What the pack does not have for this.** Nothing presses `RS` or reads the mode entry, nothing records what a ground cell was before, and how a blueprint names a ground cell is not decided (spec section 7).
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.
