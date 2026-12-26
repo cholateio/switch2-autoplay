@@ -458,6 +458,45 @@ Blueprint `tri` (4 blocks, in `fixtures/`), scripts `fixtures/pokopia/multi.py` 
 | The blueprint after the owner's corrections, by hand, no model call | 19 x 9 x 11 layers, 539 blocks, `OK: 6 warning(s)`; kept in `fixtures/pokopia/blueprints/flowershop-m5b.yaml`, the 7-layer one beside it as `flowershop-m5b.partial.yaml` |
 | Whether `build` can build it | no: `build.py` refuses cells with nothing under them (the bands over the glass, both floors above the ground one, the roof), the reach is 3 layers, and a floor below the ground needs digging first |
 
+## Floating blocks and layers above 3 (2026-12-26, daylight)
+
+Console, fixed inputs, no model calls (local scripts `fixtures/pokopia/f/`, pictures `fixtures/pokopia/lab/d/f*.jpg`, readings in `results.jsonl` there). On the sand path, origin on its south row; blocks 時尚石頭地磚 (T) and one 草原的草皮 (G). A cell is (x, y, layer). 17 presses of `A` placed 17 blocks, each counted in the bag; with the two of the pillar 19 stood, up to layer 5. All 19 were taken back: bag page 4 shows the same 24 counts before and after (T 70, G 99, 99, 3), `check_position` read (−0.05, −0.01).
+
+**Placing.** A block with nothing under it is placed like any other, as long as a block of its own layer touches it.
+
+| Form | What | Result |
+| --- | --- | --- |
+| Human, pitch 1200 | Layer 2 beside the top of a pillar 2 high, then two more, each beside the last | 3 of 3 counted and seen from above (0.01 to 0.05 cell east, 1.24 to 1.26 north of the stand; a block on the ground read 1.19) |
+| Human, pitch 1200 | Layer 2 with its only neighbour beyond it (the block behind the target cell) | counted and seen (1.21) |
+| Human, pitch 1350 | Layer 3 beside the top of a pillar 3 high, then one more beside that | 2 of 2 counted and seen (1.25, 1.26) |
+| Human, pitch 1350 | Standing under a layer-3 float, layer 3 on the next cell north | counted; nothing to see from above, the float hides the character |
+| Human, pitch 650 | On the ground under a layer-2 float | counted; hidden from above by the float |
+| Magnet Rise, 3 rises from the ground | In front: a pillar 3 high, then floats on layer 3 | 3 of 3 landed on top, on layer 4 |
+| Magnet Rise, 3 rises | In front: nothing down to the ground, a block of layers 3 and 4 beside it | landed on layer 3, floating; the preview was not red |
+| Magnet Rise, 4 rises | On a layer-3 float; then nothing down to the ground beside a layer-4 block | layer 4 both times, the second floating |
+| Magnet Rise, 5 rises | On a layer-4 float; then nothing down to the ground beside blocks of layers 4 and 5 | layer 5; then layer 4, floating, not 5 |
+
+Layers in Magnet Rise were read off side pictures by eye. A float beside nothing, and one touching only at a corner, were not tried.
+
+**Walking.** The human form does not step under a layer-2 float (the step read 0.10 cell). It steps under a layer-3 float, and then the top-down picture does not show it: `walk_to` and `face` stop with "the character was not found". `face` beside a cell that holds only a float walked under it while recentring, and stopped the same way. Steps sent blind (ZL and the stick, 200 ms) went one cell each: 27 of them in Magnet Rise, then the origin check above.
+
+**Taking down.** A block stays where it is when what held it goes.
+
+| How | Result |
+| --- | --- |
+| The set aims of `AIM` | 4 rises took one layer-4 float and found nothing on another (whose layer-5 block had just gone); 5 rises at pitch 650 took the layer-5 block |
+| From 5 rises down in 150 ms steps, on prompt and outline (the measuring `fell`) | 10 blocks. On the pillar it took layers 4, 2, 1 and left layer 3 in the air. It missed two floats standing alone: on one the prompt showed and no outline was found |
+| From the ground up in 100 ms steps of `B`, on the prompt alone | 7 of 7: floats alone on layer 3 at step 6 (twice; a probe without `Y` had the prompt on steps 6 to 8 and on no other of 30), on layer 2 at steps 2, 2, 3, 3; a ground block under a float at step 0, before the float |
+
+`_descend` is four presses of 300 ms: after a scan that went 30 steps up it did not reach the ground, and the next scan found nothing.
+
+**Reading by day.**
+
+- The prompt row over bright ground: `擺放數量：1` scored 0.65 to 0.97 on its last columns for a 1 seen by eye (the bar is 0.85), so `_in_hand` said "many" twice; over pale sand under the top-down view the eat prompt scored 0.53 and the "in hand" prompt 0.56 with the salad in hand. Every miss stopped a routine before a press; none pressed wrongly.
+- `_pp`: the gauge is drawn yellow while 樹葉 is the selected move (read 0.0) and blue with 電磁飄浮. In Magnet Rise with sea or sky behind it, it read 0.91 to 1.08 while the gauge on the picture was nearly or fully empty. A full gauge lasted 8 to 10 minutes of Magnet Rise (full 13:58, empty 14:08; full 14:10, a sliver 14:18). Five 原味沙拉 eaten.
+
+**What `build` and `teardown` cannot do with this yet.** `build_order` refuses a cell with nothing under it and anything above layer 3; nothing places in Magnet Rise; walking has no check that works under a roof; which layer a Magnet Rise float lands on is known for three heights only; `teardown` aims with `AIM`, which misses floats.
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.
