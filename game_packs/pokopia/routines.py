@@ -1728,6 +1728,22 @@ def _place_one(hands, log, job, held, heights, over) -> None:
     )
 
 
+def _leave_form(hands) -> None:
+    """After a stop in Magnet Rise, for `teardown`, which starts from the
+    human form: the bag closed, down on the ground and changed back, as far
+    as each can be done. A stop in here is dropped: the one that led here is
+    the one to report."""
+    try:
+        _close_bag(hands)
+        if hands.context() == "placing":
+            # One `_descend` is four layers down.
+            for _ in range(2):
+                _descend(hands)
+        _untransform(hands)
+    except RoutineStopped:
+        pass
+
+
 def _place_high(hands, log, job, page: int, heights, over) -> None:
     """One block above REACH, in Magnet Rise from the ground. Changing form
     empties the hand both ways: the item is taken after the change, and the
@@ -1774,11 +1790,7 @@ def _place_high(hands, log, job, page: int, heights, over) -> None:
                     step=step,
                 ) from None
         except RoutineStopped:
-            # `teardown` starts from the human form. One `_descend` is four
-            # layers down.
-            for _ in range(2):
-                _descend(hands)
-            _untransform(hands)
+            _leave_form(hands)
             raise
         for _ in range(2):
             _descend(hands)

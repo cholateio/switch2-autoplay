@@ -110,9 +110,7 @@ class World:
             "_label": lambda hands, item: None,
             "_find": self.find,
             "_goto": self.goto,
-            "_close_bag": lambda hands: (
-                self.inputs.append("close bag") if self.context else None
-            ),
+            "_close_bag": self.close_bag,
             "magnet_on": self.magnet_on,
             "_untransform": self.untransform,
             "_confirm_open": lambda hands: False,
@@ -213,7 +211,14 @@ class World:
         self.rises += steps
 
     def descend(self, hands):
+        if self.context == "bag":
+            raise RoutineStopped("the bag is open", step="descend")
         self.rises = 0
+
+    def close_bag(self, hands):
+        if self.context:
+            self.inputs.append("close bag")
+            self.context = None
 
     def take(self, hands, item, page):
         self.hand = item
@@ -1253,4 +1258,26 @@ def test_a_tall_column_with_no_note_half_way_is_faced_by_turning(world, tmp_path
     world.teardown()
     assert world.eaten == 1
     assert not world.floats and not any(world.blocks.values())
+    assert world.stock == {T: 70, G: 99}
+
+
+@pytest.mark.parametrize("failing", ["take", "_start_count"])
+def test_a_stop_in_the_bag_while_transformed_ends_in_the_human_form(
+    world, tmp_path, failing
+):
+    use_blueprint(world, tmp_path, TOWER)
+    old = world.g[failing]
+
+    def fail(hands, *args):
+        if world.form == "magnet":
+            world.context = "bag"
+            raise RoutineStopped("the bag cursor cannot be read", step="bag")
+        return old(hands, *args)
+
+    world.g[failing] = fail
+    with pytest.raises(RoutineStopped, match="the bag cursor cannot be read"):
+        world.build()
+    assert world.form == "human" and Hands(world).context() == "explore"
+    world.g[failing] = old
+    assert "taken down: 2 columns" in world.teardown()
     assert world.stock == {T: 70, G: 99}
