@@ -271,35 +271,39 @@ def test_a_pack_without_a_blueprint_module_is_reported(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(
-    "cells, facing, why",
+    "item, cells, facing, why",
     [
-        ([[2, 2]], "n", None),
-        ([[2, 1], [2, 2]], "s", None),
-        ([[1, 2], [2, 2]], "w", None),
-        ([[2, 2]], "back", "needs facing"),
-        ([[2, 1], [2, 2]], "e", "across facing e"),
-        ([[2, 0], [2, 2]], "n", "across facing n"),
-        ([[2, 0], [2, 1], [2, 2]], "n", "one cell, or two"),
-        ("by the door", "n", "one cell, or two"),
+        ("木箱", [[2, 2]], "n", None),
+        ("木長椅", [[2, 1], [2, 2]], "s", None),
+        ("木長椅", [[1, 2], [2, 2]], "w", None),
+        ("木箱", [[2, 2]], "back", "needs facing"),
+        ("木長椅", [[2, 1], [2, 2]], "e", "across facing e"),
+        ("木長椅", [[2, 0], [2, 2]], "n", "across facing n"),
+        ("木長椅", [[2, 2]], "n", "needs the 2 cell(s)"),
+        ("木箱", [[2, 1], [2, 2]], "n", "needs the 1 cell(s)"),
+        ("木箱", "by the door", "n", "needs the 1 cell(s)"),
+        # A material: it can be held but not put down.
+        ("水泥", [[2, 2]], "n", "knows only"),
     ],
 )
-def test_what_a_piece_for_the_machine_must_say(tmp_path, cells, facing, why):
+def test_what_a_piece_for_the_machine_must_say(tmp_path, item, cells, facing, why):
     data = corner_wall()
     data["pieces"] = [
         {
-            "item": "花盆",
-            "kind": "plant",
+            "item": item,
+            "kind": "furniture",
             "layer": 1,
             "cells": cells,
             "facing": facing,
             "by": "machine",
         }
     ]
-    errors = bp.check(write(tmp_path, data)).errors
+    report = bp.check(write(tmp_path, data))
     if why is None:
-        assert errors == []
+        assert report.errors == []
+        assert f"  pieces to have in the bag: {item}×1" in report.summary
     else:
-        assert len(errors) == 1 and why in errors[0]
+        assert len(report.errors) == 1 and why in report.errors[0]
 
 
 def test_stairs_are_not_a_piece_kind(tmp_path):

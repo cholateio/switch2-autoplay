@@ -76,6 +76,10 @@ KINDS = (
 )
 BUILDERS = ("human", "machine")
 FACINGS = ("n", "e", "s", "w")
+# What the machine was seen to put down and pick up again, and on how many
+# cells it lies (docs/DEVELOPMENT.md, "Pieces that are not blocks"). Other
+# names may be materials, which are held but not put down.
+PIECES = {"木箱": 1, "木長椅": 2, "電線桿": 1, "玻璃窗": 1, "帶框玻璃": 1}
 # A draft that fails the checks is still drawn, so the drawing must stay bounded.
 MAX_SIDE = 64
 MAX_LAYERS = 32
@@ -494,11 +498,13 @@ def _piece_cells(
     return None
 
 
-def _not_for_machine(cells: list | str, facing) -> str | None:
+def _not_for_machine(item: str, cells: list | str, facing) -> str | None:
+    if item not in PIECES:
+        return f"knows only {', '.join(PIECES)}"
     if facing not in FACINGS:
         return f"needs facing, one of {list(FACINGS)}"
-    if isinstance(cells, str) or len(cells) not in (1, 2):
-        return "needs one cell, or two side by side"
+    if isinstance(cells, str) or len(cells) != PIECES[item]:
+        return f"needs the {PIECES[item]} cell(s) of {item}"
     if len(cells) == 2:
         (r0, c0), (r1, c1) = cells
         apart = (abs(r0 - r1), abs(c0 - c1))
@@ -570,7 +576,7 @@ def _parse_pieces(
             errors.append(f"{where}: by must be one of {list(BUILDERS)}")
             by = "human"
         if by == "machine" and named is not None:
-            why = _not_for_machine(cells, raw.get("facing"))
+            why = _not_for_machine(raw["item"], cells, raw.get("facing"))
             if why:
                 errors.append(f"{where}: by machine {why}")
         confidence = raw.get("confidence")
@@ -754,6 +760,10 @@ def _summary(blueprint: Blueprint) -> list[str]:
     for index, counts in enumerate(per_layer):
         detail = ", ".join(f"{item} {count}" for item, count in counts.items())
         lines.append(f"  layer {index}: {sum(counts.values())} ({detail or 'empty'})")
+    pieces = Counter(p.item for p in blueprint.pieces if p.by == "machine")
+    if pieces:
+        listed_pieces = ", ".join(f"{item}×{count}" for item, count in pieces.items())
+        lines.append(f"  pieces to have in the bag: {listed_pieces}")
     known = recipes()
     for item in total:
         if item in known:

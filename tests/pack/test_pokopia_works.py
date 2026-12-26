@@ -1834,3 +1834,38 @@ def test_a_piece_narrower_than_its_cell_is_faced_with_one_push(world, tmp_path):
     # Back on the middle of the cell before the prompt is read, and not by a
     # step into the bench.
     assert any({(2, 2), (3, 2)} <= set(avoid) for _, avoid in world.recentres)
+
+
+def test_what_stood_there_before_a_piece_was_let_go_is_not_picked_up(world, tmp_path):
+    furnish(world, tmp_path, [(CRATE, [[0, 2]], "w")])
+    real = world.g["_put"]
+
+    def put(*args):
+        world.kill_at = "A"
+        return real(*args)
+
+    world.g["_put"] = put
+    with pytest.raises(KeyboardInterrupt):
+        world.build()
+    # Not the build's: the crate of the log never left the bag.
+    world.pieces[((4, 4),)] = CRATE
+    world.restart()
+    # It is in the way of the last pictures, and stays.
+    with pytest.raises(RoutineStopped, match="blocked"):
+        world.teardown()
+    assert world.pieces == {((4, 4),): CRATE}
+    assert world.stock[CRATE] == 1
+
+
+def test_a_material_for_the_machine_is_refused_before_any_input(world, tmp_path):
+    use_blueprint(world, tmp_path, FURNISHED, pieces=[("水泥", [[0, 2]], "w")])
+    with pytest.raises(RoutineStopped, match="knows only"):
+        world.build()
+    assert not world.inputs and not world.events()
+
+
+def test_changing_back_on_ground_without_a_match_is_no_stop_in_one_form(world):
+    world.g["position"].moved = lambda a, b, form, form_b=None: (0.1, 0.0, 0.0)
+    world.g["_change_back"](Hands(world), PICTURE, "step")
+    with pytest.raises(RoutineStopped, match="not where it stood"):
+        world.g["_change_back"](Hands(world), PICTURE, "step", "carrying")

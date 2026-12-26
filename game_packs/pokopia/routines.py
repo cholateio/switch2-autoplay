@@ -1383,6 +1383,8 @@ RISES = {4: 3, 5: 5}
 GROUND = ("普通的土",)
 # A piece is put down and picked up with the camera here (2026-12-26, 12 times).
 PIECE_PITCH = 350
+# The count of a piece before the press that puts it down or picks it up.
+PIECE_COUNT = "piece-count.png"
 PLACE_PITCH = {1: 650, 2: 650, 3: 1350}
 # Human form, nothing under the cell down to the ground and a block of its
 # layer beside it: the pitch that puts the preview on that layer (2026-12-26).
@@ -2404,6 +2406,7 @@ def _put(hands, log, put, heights, area, over, soft) -> None:
     if was is None:
         raise RoutineStopped(f"{put.item} is not in the bag. Call teardown", step=step)
     take(hands, put.item, was[0][0])
+    log.picture(PIECE_COUNT, was[1] * 255)
     log.write(
         "putting",
         item=put.item,
@@ -2463,21 +2466,45 @@ def _differs(was, now) -> bool:
 
 def _read_pieces(log) -> list[dict]:
     """The pieces the log says may lie on the site, in the order they were put
-    down: their `putting` lines, with `sure` False for one whose placing or
-    taking up was never confirmed."""
+    down: their `putting` lines, with `open` the event nothing was confirmed
+    after, and `held` whether the bag had a stack of the kind before it."""
     pieces: list[dict] = []
     for line in log.events():
         if line["event"] == "putting":
-            pieces.append({**line, "sure": False})
+            pieces.append({**line, "open": "putting", "held": True})
         elif line["event"] == "put":
-            pieces[-1]["sure"] = True
+            pieces[-1]["open"] = None
         elif line["event"] in ("taking", "taken"):
             at = next(i for i, p in enumerate(pieces) if p["cells"] == line["cells"])
             if line["event"] == "taken":
                 pieces.pop(at)
             else:
-                pieces[at]["sure"] = False
+                pieces[at].update(open="taking", held=line["held"])
     return pieces
+
+
+def _settle_pieces(hands, log, pieces) -> list[dict]:
+    """The pieces that lie on the site. For one the run was cut off at, the
+    count kept before the press says so: what stands in its place without
+    having left the bag is not the build's, and is not picked up."""
+    lying = []
+    for piece in pieces:
+        if piece["open"]:
+            saved = None
+            if piece["held"]:
+                saved = checks.cv2.imread(str(log.folder / PIECE_COUNT), 0)
+                if saved is None:
+                    raise RoutineStopped(
+                        f"the count kept before {piece['item']} is missing",
+                        step="settle a piece",
+                    )
+                saved = (None, (saved > 127).astype("uint8"))
+            changed = _differs(saved, _stack(hands, piece["item"]))
+            if changed == (piece["open"] == "taking"):
+                log.write("taken", item=piece["item"], cells=piece["cells"], late=True)
+                continue
+        lying.append(piece)
+    return lying
 
 
 def _take_up(hands, log, piece, standing, area, over, soft) -> None:
@@ -2485,11 +2512,6 @@ def _take_up(hands, log, piece, standing, area, over, soft) -> None:
     item, cells = piece["item"], piece["cells"]
     step = f"{item} at {tuple(cells[0])}"
     _go(hands, tuple(piece["stand"]), standing, area, log)
-    if not piece["sure"] and _probe(hands, piece["facing_to"]):
-        log.write("taken", item=item, cells=cells, absent=True)
-        standing.update({tuple(cell): 0 for cell in cells})
-        soft.difference_update(tuple(cell) for cell in cells)
-        return
     if _place.facing is None:
         _place.facing = _BACK[piece["facing_to"]]
     _turn(hands, piece["facing_to"], standing, over, soft)
@@ -2497,7 +2519,9 @@ def _take_up(hands, log, piece, standing, area, over, soft) -> None:
     _pitch(hands, PIECE_PITCH)
     hands.wait(400)
     if _prompt(hands, hands.frame(), "pickup"):
-        log.write("taking", item=item, cells=cells)
+        if was is not None:
+            log.picture(PIECE_COUNT, was[1] * 255)
+        log.write("taking", item=item, cells=cells, held=was is not None)
         _press_if(
             hands,
             "Y",
@@ -2702,7 +2726,9 @@ def _change_back(hands, here, step: str, form: str = "human"):
     _top(hands)
     after = _rest(hands)
     got = position.moved(here, after, form, "human")
-    if got is None or not got[2] or max(abs(got[0]), abs(got[1])) >= STAND_SLIDE:
+    # Across two forms a pair of pictures without a match says nothing.
+    lost = got is None or (form != "human" and not got[2])
+    if lost or max(abs(got[0]), abs(got[1])) >= STAND_SLIDE:
         raise RoutineStopped(
             f"{step}: after changing back the character is not where it stood",
             step=step,
@@ -3175,6 +3201,11 @@ def teardown(hands):
         for take in order
         if _lowest(take, broke.get(take.column, 0), unsure == take.column) > STOPS
     }
+    lying = _settle_pieces(hands, log, pieces)
+    for piece in pieces:
+        if piece not in lying:
+            standing.update({tuple(cell): 0 for cell in piece["cells"]})
+    pieces = lying
     soft = {tuple(cell) for piece in pieces for cell in piece["cells"]}
     for piece in reversed(pieces):
         _take_up(hands, log, piece, standing, area, over, soft)
