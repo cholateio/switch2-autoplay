@@ -518,9 +518,9 @@ Console, fixed inputs, no model calls (local scripts `fixtures/pokopia/f/g1.py` 
 
 **Beside a hole.** `face` to the west on the cell east of the hole stopped while recentring: the turn read a slide of 0.36 cell toward the hole, the step east after it 1.61 cells where 1.36 was expected. A loose step back west read 1.20 (match 1.00) and ended beside the hole, where the pictures above were taken. Not explained. The steps onto and off the replaced cell read as usual.
 
-**Not tried.** Replacing a standing block or the ground cell in front; replace mode with a quantity of 4 or 9; breaking ground as a human; a hole more than one deep; grass ground; whether the mode stays on through a change of item or form.
+**Not tried.** Replacing a standing block or the ground cell in front; replace mode with a quantity of 4 or 9; breaking ground as a human; a hole more than one deep; grass ground. (Whether the mode stays on through a change of item or form was measured that evening: it does, see "`build` with a floor".)
 
-**What the pack does not have for this.** Nothing presses `RS` or reads the mode entry, nothing records what a ground cell was before, and how a blueprint names a ground cell is not decided (spec section 7).
+**What the pack has for this.** Since that evening `build` lays one layer in the ground from a blueprint with `sunk: 1`, records what each cell was and `teardown` puts it back ("`build` with a floor"). It has nothing for digging a hole and leaving it, nor for anything deeper than one layer.
 
 ## `build` with floating blocks (2026-12-26, daylight)
 
