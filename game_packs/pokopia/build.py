@@ -60,6 +60,19 @@ class Take:
         return min(every) if every else 0
 
 
+@dataclass(frozen=True)
+class Put:
+    """One piece that is no block: from `stand`, facing `facing`, onto
+    `cells`, the first of which is the cell in front. The second lies on the
+    side the character last stepped to, so `stand` is entered from `via`."""
+
+    item: str
+    cells: tuple[Spot, ...]
+    stand: Spot
+    facing: str
+    via: Spot | None = None
+
+
 class Unbuildable(ValueError):
     """Cells that cannot be placed; `cells` maps each to the reason."""
 
@@ -109,6 +122,59 @@ def floor(blueprint) -> dict[Spot, str]:
             or {(BASE[0], BASE[1], 0): f"sunk is {blueprint.sunk}: one layer at most"}
         )
     return {cell[:2]: item for cell, item in _all(blueprint).items() if cell[2] == 0}
+
+
+def puts(blueprint, start: Spot = (0, 0)) -> list[Put]:
+    """The pieces the machine places once every block stands, in the order of
+    the blueprint. Raises Unbuildable for one that is not on the ground, has
+    a block or another piece in its columns, or cannot be reached. After each
+    piece there is a way back to (0, 0): they are taken up in reverse, which
+    starts there."""
+    area = site(blueprint.width, blueprint.depth)
+    taken = {cell[:2]: 1 for cell in cells(blueprint)}
+    order: list[Put] = []
+    wrong: dict[Cell, str] = {}
+    for piece in blueprint.pieces:
+        if piece.by != "machine":
+            continue
+        spots = [
+            (BASE[0] + col, BASE[1] + blueprint.depth - 1 - row)
+            for row, col in piece.cells
+        ]
+        height = piece.layer + 1 - blueprint.sunk
+        if height != 1:
+            wrong[(*spots[0], height)] = f"{piece.item} is not on the ground"
+            continue
+        if any(spot in taken for spot in spots):
+            wrong[(*spots[0], height)] = f"{piece.item} shares a column"
+            continue
+        after = {**taken, **dict.fromkeys(spots, 1)}
+        dx, dy = DIRS[piece.facing]
+        for front, *rest in (spots, spots[::-1])[: len(spots)]:
+            stand = (front[0] - dx, front[1] - dy)
+            via = None
+            if rest:
+                # From the far side, so that the step is toward the second cell.
+                via = (2 * front[0] - rest[0][0] - dx, 2 * front[1] - rest[0][1] - dy)
+            if not all(
+                inside(spot, area) and spot not in after
+                for spot in (stand, via)
+                if spot is not None
+            ):
+                continue
+            if (
+                path(start, via or stand, taken, area) is None
+                or path(stand, (0, 0), after, area) is None
+            ):
+                continue
+            order.append(Put(piece.item, (front, *rest), stand, piece.facing, via))
+            taken, start = after, stand
+            break
+        else:
+            wrong[(*spots[0], height)] = f"no free way to a stand for {piece.item}"
+    if wrong:
+        raise Unbuildable(wrong)
+    return order
 
 
 def floor_order(spots, start: Spot = (0, 0)) -> list[Spot]:

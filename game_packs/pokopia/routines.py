@@ -1372,6 +1372,8 @@ RISES = {4: 3, 5: 5}
 # What a ground cell was seen to be made of: the kinds a replaced cell is
 # looked for under in the bag. Sand path only (2026-12-26, 3 cells).
 GROUND = ("普通的土",)
+# A piece is put down and picked up with the camera here (2026-12-26, 12 times).
+PIECE_PITCH = 350
 PLACE_PITCH = {1: 650, 2: 650, 3: 1350}
 # Human form, nothing under the cell down to the ground and a block of its
 # layer beside it: the pitch that puts the preview on that layer (2026-12-26).
@@ -1565,21 +1567,40 @@ def _centre(hands, facing: str, heights, area) -> None:
         return
 
 
-def _find(hands, item: str) -> tuple[int, int, int]:
-    """The bag page, row and column of the first stack named `item`."""
-    wanted = _label(hands, item)
+def _find_all(hands, items) -> dict[str, tuple]:
+    """The first stack of each of `items`, from one pass over the bag:
+    ((page, row, column), the picture of its count). Raises when one is
+    missing; otherwise the bag is left open."""
+    wanted = {item: _label(hands, item) for item in items}
+    found: dict[str, tuple] = {}
     for page in BLOCK_PAGES:
         for row in (1, 2, 3):
             for column in range(1, 11):
+                if len(found) == len(wanted):
+                    return found
                 try:
                     _goto(hands, page, row, column)
                 except RoutineStopped:
                     break
-                label = checks.bag_label(hands.frame())
-                if label is not None and checks.same_label(label, wanted):
-                    return page, row, column
-    _close_bag(hands)
-    raise RoutineStopped(f"{item} is not in the bag", step="search")
+                frame = hands.frame()
+                label = checks.bag_label(frame)
+                if label is None:
+                    continue
+                for item, lettering in wanted.items():
+                    if item not in found and checks.same_label(label, lettering):
+                        mark = checks.count_mark(frame, (row, column))
+                        found[item] = ((page, row, column), mark)
+                        break
+    missing = [item for item in wanted if item not in found]
+    if missing:
+        _close_bag(hands)
+        raise RoutineStopped(f"{', '.join(missing)} is not in the bag", step="search")
+    return found
+
+
+def _find(hands, item: str) -> tuple[int, int, int]:
+    """The bag page, row and column of the first stack named `item`."""
+    return _find_all(hands, [item])[item][0]
 
 
 def _close_bag(hands) -> None:
@@ -2176,7 +2197,8 @@ def _place_high(hands, log, job, page: int, heights, over) -> None:
     "when a block lies on a kind it does not show on, when a block has no "
     "label picture, or when an earlier build was not taken down. Every block "
     "is counted in the bag and seen on its cell; a layer is photographed when "
-    "it is finished. A block that appears on another cell is broken there "
+    "it is finished. Pieces the blueprint gives to the machine are put down "
+    "last, on the ground, and seen on their cells. A block that appears on another cell is broken there "
     "with Magnet Rise and placed again, once per block; a floating one or one "
     "of layer 4 or 5 stops the build. After any stop the only next step is `teardown`: do not place "
     "blocks yourself.",
@@ -2198,6 +2220,7 @@ def build(hands, blueprint):
         raise RoutineStopped(str(exc), step="plan") from None
     try:
         floor = plans.floor(plan)
+        puts = plans.puts(plan)
     except plans.Unbuildable as exc:
         raise RoutineStopped(str(exc), step="plan") from None
     unseen = plans.unseen(cells, SEEN_ON, floor)
@@ -2207,7 +2230,7 @@ def build(hands, blueprint):
             f"the first at {unseen[0]}",
             step="plan",
         )
-    items = sorted({*cells.values(), *floor.values()})
+    items = sorted({*cells.values(), *floor.values(), *(put.item for put in puts)})
     for item in (*items, *(GROUND if floor else ())):
         _label(hands, item)
     log = _Log(ACTIVE)
@@ -2223,11 +2246,11 @@ def build(hands, blueprint):
     _site["origin"] = _place.origin
     log.picture("origin.png", _place.origin)
     stock = {}
-    for item in items:
-        page, row, column = _find(hands, item)
-        mark = checks.count_mark(hands.frame(), (row, column))
+    for item, (at, mark) in _find_all(hands, items).items():
         log.picture(f"count-{item.encode().hex()}.png", mark * 255)
-        stock[item] = [page, row, column]
+        stock[item] = list(at)
+        # Spares `_stack` its own pass over the bag.
+        _stacks[item] = at
     _close_bag(hands)
     ground = {}
     for kind in GROUND if floor else ():
@@ -2302,18 +2325,163 @@ def build(hands, blueprint):
                 _place.facing = _BACK[job.facing]
     if jobs:
         _finish_layer(hands, log, plan, layer, heights, area)
+    for put in puts:
+        _put(hands, log, put, heights, area, over)
+    if puts:
+        _photos(hands, log, "pieces", plan.width, plan.depth, heights, area)
     _go(hands, (plans.BASE[0] + plan.width // 2, 0), heights, area, log)
     views = _views(hands, log)
     _go(hands, (0, 0), heights, area, log)
     if _place.facing is None:
         _refacing(hands, heights, over)
-    log.write("built", blocks=len(jobs), ground=len(floor))
+    log.write("built", blocks=len(jobs), ground=len(floor), pieces=len(puts))
     laid = f"{len(floor)} ground cells replaced, " if floor else ""
+    laid += f"{len(puts)} pieces put down, " if puts else ""
     return (
         f"built {blueprint}: {laid}{len(jobs)} blocks placed and seen. Pictures of "
         f"every layer and {len(views)} side views are in {log.folder}. Take it down "
         "with teardown"
     )
+
+
+def _put(hands, log, put, heights, area, over) -> None:
+    """One piece, written down before A is sent. It is confirmed by its count
+    and by the texture of the cells it should lie on. After any stop here the
+    log leaves it open, and `teardown` looks for it from the same stand."""
+    step = f"{put.item} at {put.cells[0]}"
+    _empty_hand(hands, "human")
+    _go(hands, put.via or put.stand, heights, area, log)
+    if _place.facing is None:
+        _place.facing = _BACK[put.facing]
+    _turn(hands, put.facing, heights, over)
+    side = None
+    if put.via:
+        side = tuple(b - a for a, b in zip(put.via, put.stand))
+        toward = next(name for name, way in DIRECTIONS.items() if way == side)
+        _step(hands, toward, "human", f"{step}: side step")
+        log.write("step")
+    before = _rest(hands)
+    was = _stack(hands, put.item)
+    if was is None:
+        raise RoutineStopped(f"{put.item} is not in the bag. Call teardown", step=step)
+    take(hands, put.item, was[0][0])
+    log.write(
+        "putting",
+        item=put.item,
+        cells=[list(cell) for cell in put.cells],
+        stand=list(put.stand),
+        facing_to=put.facing,
+    )
+    _pitch(hands, PIECE_PITCH)
+    hands.wait(400)
+    _press_if(
+        hands,
+        "A",
+        lambda frame: _in_hand(hands, frame) == "human",
+        step,
+        "nothing was in hand when A was about to be sent",
+    )
+    hands.wait(1300)
+    _empty_hand(hands, "human")
+    _top(hands)
+    after = _rest(hands)
+    counted = _differs(was, _stack(hands, put.item))
+    seen = position.covered(before, after, "human")
+    hands.log(
+        routine="put",
+        item=put.item,
+        counted=counted,
+        seen=None
+        if seen is None
+        else {f"{e},{n}": round(v, 2) for (e, n), v in seen.items()},
+    )
+    if not counted:
+        raise RoutineStopped(
+            f"the count of {put.item} did not change. Call teardown", step=step
+        )
+    front = DIRECTIONS[put.facing]
+    there = seen is not None and seen[front] >= position.COVERED
+    if there and side:
+        beside = seen[(front[0] + side[0], front[1] + side[1])]
+        other = seen[(front[0] - side[0], front[1] - side[1])]
+        there = beside >= position.COVERED and other < beside / 2
+    if not there:
+        raise RoutineStopped(
+            f"{put.item} left the bag but is not seen on {put.cells}. Call teardown",
+            step=step,
+        )
+    log.write("put", item=put.item, cells=[list(cell) for cell in put.cells])
+    heights.update(dict.fromkeys(put.cells, 1))
+
+
+def _differs(was, now) -> bool:
+    """Whether two looks of `_stack` at one kind show another count."""
+    if was is None or now is None:
+        return (was is None) != (now is None)
+    return not checks.same_count(was[1], now[1])
+
+
+def _read_pieces(log) -> list[dict]:
+    """The pieces the log says may lie on the site, in the order they were put
+    down: their `putting` lines, with `sure` False for one whose placing or
+    taking up was never confirmed."""
+    pieces: list[dict] = []
+    for line in log.events():
+        if line["event"] == "putting":
+            pieces.append({**line, "sure": False})
+        elif line["event"] == "put":
+            pieces[-1]["sure"] = True
+        elif line["event"] in ("taking", "taken"):
+            at = next(i for i, p in enumerate(pieces) if p["cells"] == line["cells"])
+            if line["event"] == "taken":
+                pieces.pop(at)
+            else:
+                pieces[at]["sure"] = False
+    return pieces
+
+
+def _take_up(hands, log, piece, standing, area, over) -> None:
+    """One piece back into the bag, from the stand it was put down from."""
+    item, cells = piece["item"], piece["cells"]
+    step = f"{item} at {tuple(cells[0])}"
+    _go(hands, tuple(piece["stand"]), standing, area, log)
+    if not piece["sure"] and _probe(hands, piece["facing_to"]):
+        log.write("taken", item=item, cells=cells, absent=True)
+        standing.update({tuple(cell): 0 for cell in cells})
+        return
+    if _place.facing is None:
+        _place.facing = _BACK[piece["facing_to"]]
+    _turn(hands, piece["facing_to"], standing, over)
+    was = _stack(hands, item)
+    _pitch(hands, PIECE_PITCH)
+    hands.wait(400)
+    if _prompt(hands, hands.frame(), "pickup"):
+        log.write("taking", item=item, cells=cells)
+        _press_if(
+            hands,
+            "Y",
+            lambda frame: _prompt(hands, frame, "pickup"),
+            step,
+            "the prompt to pick up was gone",
+        )
+        hands.wait(1500)
+        _top(hands)
+        if not _differs(was, _stack(hands, item)):
+            raise RoutineStopped(
+                f"{step}: Y was sent but the count did not change", step=step
+            )
+    else:
+        raise RoutineStopped(
+            f"{step}: something is in the way there but nothing is offered to "
+            "pick up. Nothing was taken",
+            step=step,
+        )
+    _top(hands)
+    if not _probe(hands, piece["facing_to"]):
+        raise RoutineStopped(f"{step}: the cell in front is still not free", step=step)
+    log.write("taken", item=item, cells=cells)
+    for cell in cells:
+        standing[tuple(cell)] = 0
 
 
 def _finish_layer(hands, log, plan, layer, heights, area) -> None:
@@ -2932,6 +3100,9 @@ def teardown(hands):
     if pending is not None:
         heights[pending[:2]] = heights.get(pending[:2], 0) + 1
     standing = {c: h for c, h in heights.items() if h}
+    pieces = _read_pieces(log)
+    for piece in pieces:
+        standing.update({tuple(cell): 1 for cell in piece["cells"]})
     if _place.origin is None or _place.origin is not _site["origin"]:
         last = log.events()[-1]
         origin = checks.cv2.imread(str(log.folder / "origin.png"))
@@ -2959,6 +3130,8 @@ def teardown(hands):
         for take in order
         if _lowest(take, broke.get(take.column, 0), unsure == take.column) > STOPS
     }
+    for piece in reversed(pieces):
+        _take_up(hands, log, piece, standing, area, over)
     for take in order:
         done = broke.get(take.column, 0)
         step = f"column {take.column}"
@@ -3036,6 +3209,7 @@ def teardown(hands):
     kept = ACTIVE.with_name(f"{time.strftime('%Y%m%d-%H%M%S')}-{start['blueprint']}")
     ACTIVE.rename(kept)
     ground = f" {back} ground cells put back as they were;" if back else ""
+    ground += f" {len(pieces)} pieces taken up;" if pieces else ""
     return (
         f"taken down: {len(order)} columns, every one logged as emptied;{ground} the "
         f"bag counts are what they were before the build. Log and pictures: {kept}"

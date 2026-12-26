@@ -21,7 +21,10 @@ A blueprint is a YAML mapping:
                                   # rectangle of cells, or only its outline
         facing: <text>            # optional
         confidence: ...           # optional
-        by: human                 # optional; the only value until a piece builder exists
+        by: human | machine       # optional, human when left out. machine: one
+                                  # piece on one cell or two side by side, and
+                                  # facing is n | e | s | w, the way the
+                                  # character looks when it puts it down
     sunk: <N>                     # optional, 0 when left out: the lowest N
                                   # layers lie in the ground, their blocks
                                   # in place of ground cells
@@ -71,7 +74,8 @@ KINDS = (
     "beam",
     "other",
 )
-BUILDERS = ("human",)
+BUILDERS = ("human", "machine")
+FACINGS = ("n", "e", "s", "w")
 # A draft that fails the checks is still drawn, so the drawing must stay bounded.
 MAX_SIDE = 64
 MAX_LAYERS = 32
@@ -490,6 +494,19 @@ def _piece_cells(
     return None
 
 
+def _not_for_machine(cells: list | str, facing) -> str | None:
+    if facing not in FACINGS:
+        return f"needs facing, one of {list(FACINGS)}"
+    if isinstance(cells, str) or len(cells) not in (1, 2):
+        return "needs one cell, or two side by side"
+    if len(cells) == 2:
+        (r0, c0), (r1, c1) = cells
+        apart = (abs(r0 - r1), abs(c0 - c1))
+        if apart != ((0, 1) if facing in "ns" else (1, 0)):
+            return f"needs its two cells beside each other, across facing {facing}"
+    return None
+
+
 def _parse_pieces(
     data: dict,
     width: int,
@@ -552,6 +569,10 @@ def _parse_pieces(
         if by not in BUILDERS:
             errors.append(f"{where}: by must be one of {list(BUILDERS)}")
             by = "human"
+        if by == "machine" and named is not None:
+            why = _not_for_machine(cells, raw.get("facing"))
+            if why:
+                errors.append(f"{where}: by machine {why}")
         confidence = raw.get("confidence")
         if confidence is not None and confidence not in CONFIDENCE:
             errors.append(f"{where}: confidence must be one of {list(CONFIDENCE)}")

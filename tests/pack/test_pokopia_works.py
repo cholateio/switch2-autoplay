@@ -4,6 +4,7 @@ the site; the picture-level helpers the routines call are replaced by it."""
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -56,6 +57,10 @@ class Hands:
         return PICTURE
 
 
+BENCH, CRATE = "木長椅", "木箱"
+COLUMNS = {T: 2, G: 4, SOIL: 10, BENCH: 6, CRATE: 8}
+
+
 class World:
     """The site as the game would have it, and what the routines did to it."""
 
@@ -77,6 +82,10 @@ class World:
         self.mode, self.ground, self.spare = False, {}, {SOIL: 34}
         self.noted, self.glances = False, 0
         self.stock = {T: 70, G: 99}
+        # Pieces that are no blocks: their cells, front first, -> item. BENCH
+        # is two cells wide and falls to the side of the last step sideways.
+        self.pieces: dict = {}
+        self.came, self.falls = (0, 0), "came"
         self.form, self.hand, self.context = "human", None, None
         self.inputs, self.seen, self.aims, self.transforms = [], None, [], []
         self.at_press: list = []
@@ -113,6 +122,9 @@ class World:
             "_descend": self.descend,
             "_mode": self.read_mode,
             "_note": lambda hands: self.noted,
+            "_prompt": lambda hands, frame, name: (
+                name == "pickup" and self.piece_at(self.front()) is not None
+            ),
             "_stack": self.stack,
             "_glance": self.glance,
             "_pictured": lambda hands, marks: marks,
@@ -122,6 +134,9 @@ class World:
             "_press_if": self.press_if,
             "_label": lambda hands, item: None,
             "_find": self.find,
+            "_find_all": lambda hands, items: {
+                item: (self.find(hands, item), self.mark()) for item in items
+            },
             "_goto": self.goto,
             "_close_bag": self.close_bag,
             "magnet_on": self.magnet_on,
@@ -138,6 +153,7 @@ class World:
         g.update(patches)
         g["checks"].count_mark = lambda frame, cell: self.mark()
         g["position"].landed = lambda before, after, form, layer=1: self.seen
+        g["position"].covered = lambda before, after, form: self.covered()
         g["position"].moved = lambda a, b, form, form_b=None: (0.0, 0.0, 1.0)
         g["position"].quarter = lambda kept, now: self.turned if self.readable else None
         self.place.origin = None
@@ -159,7 +175,21 @@ class World:
     def stops(self, column):
         """Whether the human form cannot enter the cell: a block on the
         ground, or one floating on layer 2."""
-        return bool(self.height(column)) or 2 in self.hung(column)
+        return (
+            bool(self.height(column))
+            or 2 in self.hung(column)
+            or self.piece_at(column) is not None
+        )
+
+    def piece_at(self, column):
+        return next((c for c in self.pieces if tuple(column) in c), None)
+
+    def covered(self):
+        around = {(e, n): 0.0 for e in (-1, 0, 1) for n in (-1, 0, 1)}
+        for east, north in around:
+            if self.piece_at((self.place.x + east, self.place.y + north)):
+                around[(east, north)] = 0.4
+        return around
 
     def holds(self, column, layer):
         column = tuple(column)
@@ -211,6 +241,7 @@ class World:
             raise self.g["_Blocked"]("blocked", step=step)
         assert self.roofed or not self.hung(there), "walked under a floating block"
         self.place.x, self.place.y = there
+        self.came = (dx, dy)
 
     def quarter(self, hands, direction, form, avoid=()):
         dx, dy = DIRS[direction]
@@ -245,7 +276,7 @@ class World:
             return None
         self.cursor = item
         self.hand = None
-        return (4, 1, {T: 2, G: 4, SOIL: 10}[item]), self.mark(), None
+        return (4, 1, COLUMNS[item]), self.mark(), None
 
     def glance(self, hands, marks):
         """One look tells while every stack was and is there."""
@@ -281,10 +312,10 @@ class World:
 
     def find(self, hands, item):
         self.cursor = item
-        return 4, 1, {T: 2, G: 4}[item]
+        return 4, 1, COLUMNS[item]
 
     def goto(self, hands, page, row, column):
-        self.cursor = {2: T, 4: G, 10: SOIL}.get(column)
+        self.cursor = {at: item for item, at in COLUMNS.items()}.get(column)
 
     def mark(self):
         # A picture per number, as unlike the next number's as lettering is:
@@ -293,15 +324,33 @@ class World:
         return np.random.default_rng(count).integers(0, 2, (32, 32), np.uint8)
 
     def press_if(self, hands, button, require, step, why, confirm=None):
-        assert button == "A"
         if not require(PICTURE):
             raise RoutineStopped(why, step=step)
+        if button == "Y":
+            self.inputs.append("Y")
+            self.at_press.append(self.last_line())
+            self.add(self.pieces.pop(self.piece_at(self.front())), 1)
+            if self.kill_at == "Y after":
+                raise KeyboardInterrupt
+            return
+        assert button == "A"
         self.inputs.append("A")
         self.at_press.append(self.last_line())
         if self.kill_at == "A":
             raise KeyboardInterrupt
         self.seen, self.placed_now, self.noted = None, False, False
         if self.drop is None:
+            return
+        if self.hand in (BENCH, CRATE):
+            cells = [self.front()]
+            if self.hand == BENCH:
+                side = self.came if self.falls == "came" else self.falls
+                cells.append((cells[0][0] + side[0], cells[0][1] + side[1]))
+            assert not any(map(self.stops, cells)), "put down on something"
+            self.pieces[tuple(cells)] = self.hand
+            self.stock[self.hand] -= 1
+            if self.kill_at == "A after":
+                raise KeyboardInterrupt
             return
         if self.form == "magnet" and self.mode:
             # The cell under the character takes the block in hand.
@@ -448,7 +497,7 @@ def world(tmp_path, monkeypatch):
     return World(tmp_path)
 
 
-def use_blueprint(world, tmp_path, layers, sunk=0):
+def use_blueprint(world, tmp_path, layers, sunk=0, pieces=()):
     folder = tmp_path / "fixtures" / "pokopia" / "blueprints"
     folder.mkdir(parents=True, exist_ok=True)
     data = {
@@ -462,6 +511,17 @@ def use_blueprint(world, tmp_path, layers, sunk=0):
         "palette": {"T": T, "G": G},
         "layers": [{"rows": rows} for rows in layers],
         "sunk": sunk,
+        "pieces": [
+            {
+                "item": item,
+                "kind": "furniture",
+                "layer": sunk,
+                "cells": cells,
+                "facing": facing,
+                "by": "machine",
+            }
+            for item, cells, facing in pieces
+        ],
     }
     (folder / "t.yaml").write_text(yaml.safe_dump(data, allow_unicode=True), "utf-8")
     world.blueprint = "t"
@@ -1634,3 +1694,122 @@ def test_a_glance_compares_with_pictures_taken_with_the_cursor_where_it_is(monke
     count[:] = [69, 35]
     again = scope["_glance"](None, now)
     assert [scope["_same_stack"](now[k], again[k]) for k in (T, SOIL)] == [True, True]
+
+
+FURNISHED = [["T..", "...", "..."]]
+
+
+def furnish(world, tmp_path, pieces):
+    world.stock.update({BENCH: 4, CRATE: 1})
+    use_blueprint(world, tmp_path, FURNISHED, pieces=pieces)
+
+
+@pytest.mark.parametrize(
+    "cells, facing",
+    [
+        ([[2, 0], [2, 1]], "n"),
+        ([[2, 1], [2, 2]], "s"),
+        ([[1, 2], [2, 2]], "e"),
+        ([[1, 1], [2, 1]], "w"),
+    ],
+)
+def test_pieces_are_put_down_after_the_blocks_and_taken_up_first(
+    world, tmp_path, cells, facing
+):
+    furnish(world, tmp_path, [(BENCH, cells, facing), (CRATE, [[0, 2]], "w")])
+    out = world.build()
+    assert "2 pieces put down" in out
+    spots = {(2 + col, 2 + 2 - row) for row, col in cells}
+    assert {frozenset(c): i for c, i in world.pieces.items()} == {
+        frozenset(spots): BENCH,
+        frozenset({(4, 4)}): CRATE,
+    }
+    # The last crate of the bag was used: no stack is left to compare.
+    assert world.stock[CRATE] == 0
+    kinds = [x["event"] for x in world.events()]
+    assert kinds.index("putting") > kinds.index("placed")
+    out = world.teardown()
+    assert "2 pieces taken up" in out
+    assert not world.pieces and world.stock[BENCH] == 4 and world.stock[CRATE] == 1
+
+
+def test_a_piece_on_the_wrong_side_stops_and_is_taken_up(world, tmp_path):
+    furnish(world, tmp_path, [(BENCH, [[2, 0], [2, 1]], "n")])
+    world.falls = (-1, 0)
+    # The planned stand is entered eastward, so west is the wrong side.
+    with pytest.raises(RoutineStopped, match="is not seen on"):
+        world.build()
+    world.restart()
+    assert "1 pieces taken up" in world.teardown()
+    assert not world.pieces and world.stock[BENCH] == 4
+
+
+@pytest.mark.parametrize("point", ["A", "A after", "Y after"])
+def test_a_piece_cut_off_at_its_press_is_settled_by_the_next_run(
+    world, tmp_path, point
+):
+    furnish(world, tmp_path, [(BENCH, [[2, 0], [2, 1]], "n")])
+    if point.startswith("A"):
+        real = world.g["_put"]
+
+        def put(*args):
+            world.kill_at = point
+            return real(*args)
+
+        world.g["_put"] = put
+        with pytest.raises(KeyboardInterrupt):
+            world.build()
+        assert world.at_press[-1]["event"] == "putting"
+    else:
+        world.build()
+        world.kill_at = point
+        with pytest.raises(KeyboardInterrupt):
+            world.teardown()
+        assert world.at_press[-1]["event"] == "taking"
+    world.restart()
+    world.teardown()
+    assert not world.pieces and world.stock[BENCH] == 4
+
+
+@pytest.mark.parametrize(
+    "cells, why",
+    [([[0, 0]], "shares a column"), ([[1, 0]], None)],
+)
+def test_a_piece_that_cannot_be_put_down_is_refused_before_any_input(
+    world, tmp_path, cells, why
+):
+    furnish(world, tmp_path, [(CRATE, cells, "n")])
+    if why is None:
+        assert "1 pieces put down" in world.build()
+        return
+    with pytest.raises(RoutineStopped, match=why):
+        world.build()
+    assert not world.inputs and not world.events()
+
+
+def test_one_pass_over_the_bag_finds_every_item(tmp_path):
+    g = load_routines(PACK / "routines.py")["build"].run.__globals__
+    bag = {(4, 1, 1): "a", (4, 1, 2): "b", (3, 1, 1): "b", (3, 1, 2): "c"}
+    looks = []
+
+    def goto(hands, page, row, column):
+        looks.append((page, row, column))
+        if (page, row, column) not in bag:
+            raise RoutineStopped("empty", step="goto")
+
+    closed = []
+    g.update(
+        _goto=goto,
+        _label=lambda hands, item: item,
+        _close_bag=lambda hands: closed.append(1),
+    )
+    g["checks"].bag_label = lambda frame: bag[looks[-1]]
+    g["checks"].same_label = lambda a, b: a == b
+    g["checks"].count_mark = lambda frame, cell: cell
+    hands = SimpleNamespace(frame=lambda: None)
+    found = g["_find_all"](hands, ["c", "b"])
+    assert found == {"b": ((4, 1, 2), (1, 2)), "c": ((3, 1, 2), (1, 2))}
+    assert len(looks) == len(set(looks)) and not closed
+    with pytest.raises(RoutineStopped, match="d is not in the bag"):
+        g["_find_all"](hands, ["b", "d"])
+    assert closed

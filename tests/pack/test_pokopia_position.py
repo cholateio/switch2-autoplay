@@ -340,3 +340,20 @@ def test_the_carrying_character_is_found_whatever_colour_the_preview_gives_it(ti
     east, north, _ = position.moved(a, b, "carrying")
     assert abs(east - 1.0) < 0.06 and abs(north) < 0.06
     assert position.character(frame(ground()), "carrying") is None
+
+
+def test_covered_tells_the_cells_of_a_piece_from_the_free_ones():
+    world = ground()
+    before = with_character(frame(world), 960, 540, "human")
+    after = with_character(frame(world, left=510), 960, 540, "human")
+    # Two cells wide, in front and to the east, in a hue close to the ground's.
+    for x in range(905, 1135, 12):
+        cv2.line(after, (x, 380), (x, 470), (35, 100, 40), 4)
+    seen = position.covered(before, after, "human")
+    on = {cell for cell, share in seen.items() if share >= position.COVERED}
+    assert on == {(0, 1), (1, 1)}
+
+
+def test_covered_needs_the_character():
+    world = ground()
+    assert position.covered(frame(world), frame(world), "human") is None

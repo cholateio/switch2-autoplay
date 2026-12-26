@@ -255,6 +255,43 @@ def landed(
     return (gx - px) / CELL, -(gy - py) / CELL
 
 
+# The share of a cell whose fine texture changed. On 7 pictures by night
+# (2026-12-26) the cells under a crate, a bench, a pole and two windows read
+# 0.27 to 0.67, untouched ones at most 0.02, a shadow beside the piece 0.17.
+COVERED = 0.2
+TEXTURE = 8
+
+
+def covered(before: np.ndarray, after: np.ndarray, form: str) -> dict | None:
+    """How much of each cell around the character changed between two top-down
+    pictures: (east, north) from its cell -> 0 to 1. For pieces, whose colour
+    can be that of the ground (`landed` found none of four by night). None
+    when the character or the ground is not found."""
+    at = character(after, form)
+    dx, dy, sure = ground_shift(before, after, form)
+    if at is None or sure == 0:
+        return None
+    size = (before.shape[1], before.shape[0])
+    before = cv2.warpAffine(
+        before,
+        np.float32([[1, 0, dx], [0, 1, dy]]),
+        size,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    apart = np.abs(_fine(before) - _fine(after)) > TEXTURE
+    share = cv2.GaussianBlur(apart.astype(np.float32), (0, 0), 6)
+    px, py = 960 + (at[0] - 960) / HEAD[form], 540 + (at[1] - 540) / HEAD[form]
+    half = int(CELL * 0.42)
+    found = {}
+    for east in (-1, 0, 1):
+        for north in (-1, 0, 1):
+            x, y = int(px + east * CELL), int(py - north * CELL)
+            found[(east, north)] = float(
+                share[y - half : y + half, x - half : x + half].mean()
+            )
+    return found
+
+
 QUARTER_SIDE = 150
 QUARTER_REACH = 24
 QUARTER_SURE = 0.85

@@ -270,20 +270,36 @@ def test_a_pack_without_a_blueprint_module_is_reported(tmp_path, capsys):
     assert "has no blueprint.py" in capsys.readouterr().err
 
 
-def test_a_piece_for_the_machine_is_refused(tmp_path):
+@pytest.mark.parametrize(
+    "cells, facing, why",
+    [
+        ([[2, 2]], "n", None),
+        ([[2, 1], [2, 2]], "s", None),
+        ([[1, 2], [2, 2]], "w", None),
+        ([[2, 2]], "back", "needs facing"),
+        ([[2, 1], [2, 2]], "e", "across facing e"),
+        ([[2, 0], [2, 2]], "n", "across facing n"),
+        ([[2, 0], [2, 1], [2, 2]], "n", "one cell, or two"),
+        ("by the door", "n", "one cell, or two"),
+    ],
+)
+def test_what_a_piece_for_the_machine_must_say(tmp_path, cells, facing, why):
     data = corner_wall()
     data["pieces"] = [
         {
             "item": "花盆",
             "kind": "plant",
             "layer": 1,
-            "cells": [[2, 2]],
+            "cells": cells,
+            "facing": facing,
             "by": "machine",
         }
     ]
-    assert bp.check(write(tmp_path, data)).errors == [
-        "piece 0: by must be one of ['human']"
-    ]
+    errors = bp.check(write(tmp_path, data)).errors
+    if why is None:
+        assert errors == []
+    else:
+        assert len(errors) == 1 and why in errors[0]
 
 
 def test_stairs_are_not_a_piece_kind(tmp_path):
