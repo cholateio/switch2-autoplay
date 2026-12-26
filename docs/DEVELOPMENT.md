@@ -591,6 +591,18 @@ A blueprint with `sunk: 1` has its lowest layer laid in the ground: `build` repl
 
 **Not tried on the console.** Ground other than the sand path; a swap that does nothing; ground of a kind that is not known; a run cut off inside a swap and settled by the counts kept before `A`; leaving replace mode at the start of the next `teardown` after such a run; a stop while in replace mode; a swap that uses up the last block of a stack. These are covered by the model of the site in `tests/pack/test_pokopia_works.py` only.
 
+## A floor laid in runs (2026-12-26, night)
+
+Up to 12 ground cells beside each other and of one kind are replaced in one change of form (`_swaps`). Console, `fixtures/pokopia/f/k4.py` to `k8.py`, no model calls.
+
+- **Steps in Magnet Rise with a block in hand.** 24 steps over sand with 時尚石頭地磚 in hand, two closed laps, the pitch of a swap set between them: each read 0.97 to 1.04 cell, and the origin in the human form afterwards was off by (+0.02, +0.02).
+- **The preview of the item in hand lies over the character's cell and tints the character.** With 普通的土 in hand on a blue tile the colour reading found nothing (3 of 3) or a piece of the body: one step of a whole cell read (−0.67, +0.13) and stopped a teardown at its last cell. The body's round outline is used instead whenever the form carries something (`position.character(…, "carrying")`): the same steps then read 0.97 to 0.99 with at most 0.02 across.
+- **The change back** is checked by the last transformed picture against the first human one; on the two lap pictures this read (0.06, 0.03) and (0.06, 0.04) where the origin check said (0.02, 0.02).
+- **Both counts come off one look at the bag.** The cell under the cursor is lit, and the picture of an item taken there differs from the unlit one by 5.8 grey levels (0.7 at most between unlit ones, limit 1.0). `_pictured` takes the pictures to compare with once the item is in hand. Before that every cell fell back to looking the stacks up one by one, 38 s a cell.
+- **A stopped teardown finished by a new process.** After the misread step the next `teardown` found the character one cell off the origin and broke nothing; with the character back on the origin it put the last cell back, and the bag counts were as before the build.
+- **Grass ground** gives 草原的草皮. The build stopped there, as that kind is not in `GROUND`. The bag held three stacks of that name and the new one went to the third (3 to 4), while `_stack` reads the first. Put back by hand.
+- **`mark_origin` moves the site.** With the character already facing north its first push walks one cell north before the origin is set.
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.
