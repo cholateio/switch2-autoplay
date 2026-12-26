@@ -603,6 +603,19 @@ Up to 12 ground cells beside each other and of one kind are replaced in one chan
 - **Grass ground** gives 草原的草皮. The build stopped there, as that kind is not in `GROUND`. The bag held three stacks of that name and the new one went to the third (3 to 4), while `_stack` reads the first. Put back by hand.
 - **`mark_origin` moves the site.** With the character already facing north its first push walks one cell north before the origin is set.
 
+## Pieces that are not blocks (2026-12-26, night)
+
+Console, no model calls. Rig: `fixtures/pokopia/f/p1.py` to `p3.py`. Tried: 木箱, 木長椅, 電線桿, 玻璃窗, 帶框玻璃, all on open ground in the human form.
+
+- **In the hand** a piece shows the prompts of a block (`R` 收起, `ZL` 調整位置, `A` 噴出) and a translucent preview. 水泥, a material, is held too (`A` 拿住 instead of 噴出 in the bag) but offers no `A`.
+- **Putting down**: `A` with the camera at pitch 350 puts one on the cell in front, turned the way the character faces. The count of its bag cell goes down by one.
+- **Picking up**: with an empty hand and the piece in front, 「`Y` 拾取」 is offered; it scored 1.00 on 7 frames and at most 0.60 on 4 without it. `Y` puts it back into its stack; 8 of 8 counts came back.
+- **Two cells wide** (木長椅): one cell is the one in front, the other lies on the side of the last `ZL` step, 8 of 8 (three steps west, five east). A `ZL` push of 60 ms is a step of a whole cell as well.
+- **Seen from above by texture, not colour.** By night the colour of four of the pieces differs too little from sand for `position.landed`. The share of a cell whose fine texture changed (`position.covered`) read 0.25 to 0.67 on the cells under a piece and at most 0.02 on untouched ones; a shadow beside a piece read up to 0.17. The limit is 0.20. By day it was not measured.
+- **A piece can be narrower than its cell.** At a bench the second of the two pushes that turn the character toward a block slid it 0.45 cell into the gap (0.12 for the first), over the limit for a block, and `teardown` stopped before anything was taken. Toward a piece one push is sent (`_nudge`) and the 「`Y` 拾取」 prompt says whether it is faced.
+- **Finding items in the bag** took about 1.1 s a cell and began again for each item: 9 minutes for a blueprint of five. `_find_all` reads every name in one pass.
+- `timeout` in WSL ends only the WSL side of `scripts/win`: the Windows process goes on and keeps COM4 and the capture card. Look at the run's `events.jsonl` before starting another.
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.

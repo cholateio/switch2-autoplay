@@ -1813,3 +1813,21 @@ def test_one_pass_over_the_bag_finds_every_item(tmp_path):
     with pytest.raises(RoutineStopped, match="d is not in the bag"):
         g["_find_all"](hands, ["b", "d"])
     assert closed
+
+
+def test_a_piece_narrower_than_its_cell_is_faced_with_one_push(world, tmp_path):
+    furnish(world, tmp_path, [(BENCH, [[2, 0], [2, 1]], "n")])
+    world.build()
+    world.place.facing = "e"
+    # More than a push against a block may slide, less than out of the cell.
+    world.push_slide = 0.45
+    faced = []
+    real = world.g["_nudge"]
+    world.g["_nudge"] = lambda hands, way: (
+        faced.append(way),
+        real(hands, way),
+        # Only the push at the bench finds a gap.
+        setattr(world, "push_slide", 0.0),
+    )
+    assert "1 pieces taken up" in world.teardown()
+    assert faced == ["n"]

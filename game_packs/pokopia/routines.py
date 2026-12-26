@@ -1516,9 +1516,33 @@ def _push(hands, direction: str) -> None:
     _place.facing = direction
 
 
-def _turn(hands, direction: str, heights, over=()) -> None:
+def _nudge(hands, direction: str) -> None:
+    """Turn a quarter toward a cell that holds a piece. A piece can be
+    narrower than its cell: a second push, as `_push` sends it, went 0.45 cell
+    into the gap before a bench (2026-12-26). One push turns; how far it slid
+    is remembered for the next step."""
+    dx, dy = DIRECTIONS[direction]
+    before = _rest(hands)
+    hands.stick("L", float(dx), float(dy), TURN_MS)
+    hands.wait(400)
+    east, north, _ = _measure(hands, before, "human", f"nudge {direction}")
+    hands.log(
+        routine="nudge", direction=direction, east=round(east, 2), north=round(north, 2)
+    )
+    _place.off = [_place.off[0] + east, _place.off[1] + north]
+    if max(abs(_place.off[0]), abs(_place.off[1])) >= SLIDE[1]:
+        raise RoutineStopped(
+            f"the push {direction} moved the character ({east:+.2f}, {north:+.2f}) "
+            "cells: the cell in front does not hold the piece it should",
+            step=f"nudge {direction}",
+        )
+    _place.facing = direction
+
+
+def _turn(hands, direction: str, heights, over=(), soft=()) -> None:
     """Face `direction` in the human form, by quarter turns: a slide measured
-    toward open ground, a push toward a block. The columns in `over` hold a
+    toward open ground, a push toward a block, a single one toward a piece
+    (the cells in `soft`). The columns in `over` hold a
     block that does not stop a push: toward them it is a slide too, and no
     step is taken into them."""
     turned = "nesw"
@@ -1533,7 +1557,9 @@ def _turn(hands, direction: str, heights, over=()) -> None:
     for quarter in quarters:
         dx, dy = DIRECTIONS[quarter]
         front = (_place.x + dx, _place.y + dy)
-        if heights.get(front, 0) and front not in over:
+        if front in soft:
+            _nudge(hands, quarter)
+        elif heights.get(front, 0) and front not in over:
             _push(hands, quarter)
         else:
             _quarter(hands, quarter, "human", over)
@@ -2325,8 +2351,9 @@ def build(hands, blueprint):
                 _place.facing = _BACK[job.facing]
     if jobs:
         _finish_layer(hands, log, plan, layer, heights, area)
+    soft: set = set()
     for put in puts:
-        _put(hands, log, put, heights, area, over)
+        _put(hands, log, put, heights, area, over, soft)
     if puts:
         _photos(hands, log, "pieces", plan.width, plan.depth, heights, area)
     _go(hands, (plans.BASE[0] + plan.width // 2, 0), heights, area, log)
@@ -2344,7 +2371,7 @@ def build(hands, blueprint):
     )
 
 
-def _put(hands, log, put, heights, area, over) -> None:
+def _put(hands, log, put, heights, area, over, soft) -> None:
     """One piece, written down before A is sent. It is confirmed by its count
     and by the texture of the cells it should lie on. After any stop here the
     log leaves it open, and `teardown` looks for it from the same stand."""
@@ -2353,7 +2380,7 @@ def _put(hands, log, put, heights, area, over) -> None:
     _go(hands, put.via or put.stand, heights, area, log)
     if _place.facing is None:
         _place.facing = _BACK[put.facing]
-    _turn(hands, put.facing, heights, over)
+    _turn(hands, put.facing, heights, over, soft)
     side = None
     if put.via:
         side = tuple(b - a for a, b in zip(put.via, put.stand))
@@ -2412,6 +2439,7 @@ def _put(hands, log, put, heights, area, over) -> None:
         )
     log.write("put", item=put.item, cells=[list(cell) for cell in put.cells])
     heights.update(dict.fromkeys(put.cells, 1))
+    soft.update(put.cells)
 
 
 def _differs(was, now) -> bool:
@@ -2440,7 +2468,7 @@ def _read_pieces(log) -> list[dict]:
     return pieces
 
 
-def _take_up(hands, log, piece, standing, area, over) -> None:
+def _take_up(hands, log, piece, standing, area, over, soft) -> None:
     """One piece back into the bag, from the stand it was put down from."""
     item, cells = piece["item"], piece["cells"]
     step = f"{item} at {tuple(cells[0])}"
@@ -2448,10 +2476,11 @@ def _take_up(hands, log, piece, standing, area, over) -> None:
     if not piece["sure"] and _probe(hands, piece["facing_to"]):
         log.write("taken", item=item, cells=cells, absent=True)
         standing.update({tuple(cell): 0 for cell in cells})
+        soft.difference_update(tuple(cell) for cell in cells)
         return
     if _place.facing is None:
         _place.facing = _BACK[piece["facing_to"]]
-    _turn(hands, piece["facing_to"], standing, over)
+    _turn(hands, piece["facing_to"], standing, over, soft)
     was = _stack(hands, item)
     _pitch(hands, PIECE_PITCH)
     hands.wait(400)
@@ -2482,6 +2511,7 @@ def _take_up(hands, log, piece, standing, area, over) -> None:
     log.write("taken", item=item, cells=cells)
     for cell in cells:
         standing[tuple(cell)] = 0
+        soft.discard(tuple(cell))
 
 
 def _finish_layer(hands, log, plan, layer, heights, area) -> None:
@@ -3084,6 +3114,9 @@ def teardown(hands):
         raise RoutineStopped("there is no build to take down", step="read the log")
     width, depth = start["width"], start["depth"]
     area = plans.site(width, depth)
+    # Where to look first: `_stack` checks the name before it trusts a place.
+    for item, at in start["stock"].items():
+        _stacks.setdefault(item, tuple(at))
     _close_bag(hands)
     if hands.context() == "placing" or _confirm_open(hands):
         _untransform(hands)
@@ -3130,8 +3163,9 @@ def teardown(hands):
         for take in order
         if _lowest(take, broke.get(take.column, 0), unsure == take.column) > STOPS
     }
+    soft = {tuple(cell) for piece in pieces for cell in piece["cells"]}
     for piece in reversed(pieces):
-        _take_up(hands, log, piece, standing, area, over)
+        _take_up(hands, log, piece, standing, area, over, soft)
     for take in order:
         done = broke.get(take.column, 0)
         step = f"column {take.column}"
