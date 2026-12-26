@@ -1838,6 +1838,18 @@ def _same_stack(one, other) -> bool:
     return one[0] == other[0] and checks.same_count(one[1], other[1])
 
 
+def _hold_any(hands, kinds) -> str:
+    """Either form: take a block of the first of `kinds` the bag has."""
+    for kind in kinds:
+        found = _stack(hands, kind)
+        if found is not None:
+            take(hands, kind, found[0][0])
+            return kind
+    raise RoutineStopped(
+        f"the bag has none of {', '.join(kinds)} to take in hand", step="take"
+    )
+
+
 def _swap(hands, log, spot, item: str, expect, events) -> str:
     """Human form, on `spot`: the ground cell under the character becomes
     `item`, by Magnet Rise in replace mode. Returns the kind that came out,
@@ -1899,11 +1911,17 @@ def _swap(hands, log, spot, item: str, expect, events) -> str:
                 counted = _count_changed(hands, held, step)
             except RoutineStopped as stop:
                 _close_bag(hands)
-                raise RoutineStopped(
-                    f"{stop} Stopped at {step}: whether the ground was replaced "
-                    "is not known; the bag is closed",
-                    step=step,
-                ) from None
+                if _stack(hands, item) is not None:
+                    raise RoutineStopped(
+                        f"{stop} Stopped at {step}: whether the ground was "
+                        "replaced is not known; the bag is closed",
+                        step=step,
+                    ) from None
+                # The last of the stack went into the ground. Nothing is in
+                # hand then, and the mode prompt is there only with a block:
+                # what came out of the ground is one.
+                counted = True
+                _hold_any(hands, expect)
             _set_mode(hands, False, step)
             log.write("mode", replace=False)
         except RoutineStopped:
@@ -1943,15 +1961,15 @@ def _swap(hands, log, spot, item: str, expect, events) -> str:
     )
 
 
-def _mode_off(hands, log, item: str, page: int) -> None:
+def _mode_off(hands, log, kinds) -> None:
     """Human form: leave replace mode, which a run that ended inside a swap
     can have left on. The prompt that tells the mode is there only with a
-    block in hand in Magnet Rise. Ends in the human form, the facing not
-    known."""
+    block in hand in Magnet Rise, any of `kinds` the bag still has. Ends in
+    the human form, the facing not known."""
     here = _camera_ref(hands, log)
     magnet_on(hands)
     try:
-        take(hands, item, page)
+        _hold_any(hands, kinds)
         _set_mode(hands, False, "mode")
         log.write("mode", replace=False)
         _descend(hands)
@@ -2851,8 +2869,8 @@ def teardown(hands):
     if mode:
         # Before the check of the position, which can end the run: with the
         # mode left on, the next A in Magnet Rise replaces a block.
-        item, (page, _, _) = next(iter(start["stock"].items()))
-        _mode_off(hands, log, item, page)
+        # A stack of the build can be used up, the last of it in the ground.
+        _mode_off(hands, log, (*start["stock"], *(start.get("ground") or {})))
         _refacing(hands, standing)
     log.write("teardown", restart=True, check=_origin_check(hands, log, standing, area))
     order = plans.teardown_order(

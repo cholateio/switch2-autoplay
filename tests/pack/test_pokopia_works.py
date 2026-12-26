@@ -255,6 +255,8 @@ class World:
             self.context = None
 
     def take(self, hands, item, page):
+        if item in self.spare and not self.count(item):
+            raise RoutineStopped(f"{item} is not on page {page}", step="search")
         self.hand = item
         return "taken"
 
@@ -333,6 +335,10 @@ class World:
     def count_changed(self, hands, held, step):
         if self.count_error:
             self.context = "bag"
+            raise RoutineStopped("the item is no longer in its bag cell", step=step)
+        if self.form == "magnet" and self.mode and not self.count(self.hand):
+            # The stack is used up: its cell is gone and nothing is in hand.
+            self.context, self.hand = "bag", None
             raise RoutineStopped("the item is no longer in its bag cell", step=step)
         return self.placed_now
 
@@ -1493,3 +1499,34 @@ def test_a_line_is_not_placed_in_replace_mode(world, monkeypatch):
     with pytest.raises(RoutineStopped, match="replace mode is on"):
         line(Hands(world), "e", 1, object())
     assert "A" not in world.inputs
+
+
+def test_the_last_block_of_a_stack_goes_into_the_ground_and_comes_back(world, tmp_path):
+    """With exactly what the floor needs, and no soil before the build: the
+    last swap each way empties a stack, and the mode is left with the other
+    kind in hand."""
+    use_blueprint(world, tmp_path, [["TT"]], sunk=1)
+    world.spare = {T: 2, SOIL: 0}
+    del world.stock[T]
+    assert "2 ground cells replaced" in world.build()
+    assert world.spare == {T: 0, SOIL: 2} and world.mode is False
+    assert world.ground == {(2, 2): T, (3, 2): T}
+    assert "2 ground cells put back as they were" in world.teardown()
+    assert world.spare == {T: 2, SOIL: 0} and world.mode is False
+    assert set(world.ground.values()) == {SOIL}
+
+
+def test_a_run_cut_off_on_the_last_block_of_a_stack_is_settled(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"]], sunk=1)
+    world.spare = {T: 1, SOIL: 34}
+    del world.stock[T]
+    world.kill_at = "A after"
+    with pytest.raises(KeyboardInterrupt):
+        world.build()
+    assert world.spare == {T: 0, SOIL: 35} and world.mode is True
+    world.restart()
+    out = world.teardown()
+    assert world.events_kept(out, "replaced")[0]["how"] == "after a restart"
+    assert "1 ground cells put back as they were" in out
+    assert world.spare == {T: 1, SOIL: 34} and world.mode is False
+    assert world.ground == {(2, 2): SOIL}
