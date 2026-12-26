@@ -659,3 +659,17 @@ def test_a_block_without_a_colour_is_still_drawn(tmp_path):
     path = write(tmp_path, data)
     assert bp.check(path).errors == []
     assert "木牆" in bp.preview(path)
+
+
+def test_sunk_says_how_many_layers_lie_in_the_ground():
+    data = corner_wall()
+    blueprint, errors = bp.parse(data)
+    assert errors == [] and blueprint.sunk == 0
+    data["sunk"] = 1
+    blueprint, errors = bp.parse(data)
+    assert errors == [] and blueprint.sunk == 1
+    for wrong in (-1, len(blueprint.layers) + 1, "1", True):
+        data["sunk"] = wrong
+        blueprint, errors = bp.parse(data)
+        assert errors == ["sunk: must be a whole number from 0 to the number of layers"]
+        assert blueprint.sunk == 0

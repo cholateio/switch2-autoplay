@@ -14,6 +14,7 @@ from autoplay.core.pack.routines import RoutineStopped, load_routines
 
 PACK = Path(__file__).parents[2] / "game_packs" / "pokopia"
 T, G, SALAD = "時尚石頭地磚", "草原的草皮", "原味沙拉"
+SOIL = "普通的土"
 DIRS = {"e": (1, 0), "w": (-1, 0), "n": (0, 1), "s": (0, -1)}
 PICTURE = np.zeros((8, 8, 3), np.uint8)
 
@@ -32,6 +33,8 @@ class Hands:
 
     def press(self, button, *args, **kwargs):
         self.world.inputs.append(button)
+        if button == "RS":
+            self.world.mode = not self.world.mode
 
     def stick(self, which, x, y, ms):
         self.world.inputs.append(f"stick {which}")
@@ -68,6 +71,11 @@ class World:
         # Magnet Rise: the rises since the last descent, the quantity the
         # prompt shows, and (cell, rises) of every block placed in that form.
         self.rises, self.quantity, self.high = 0, 1, []
+        # Replace mode, which outlasts a change of form; the ground cells that
+        # are no longer what they were; the stacks no blueprint names; and
+        # whether the last A brought a pick-up note.
+        self.mode, self.ground, self.spare = False, {}, {SOIL: 34}
+        self.noted = False
         self.stock = {T: 70, G: 99}
         self.form, self.hand, self.context = "human", None, None
         self.inputs, self.seen, self.aims, self.transforms = [], None, [], []
@@ -103,6 +111,9 @@ class World:
             "put_away": self.empty_hand,
             "_ascend": self.ascend,
             "_descend": self.descend,
+            "_mode": self.read_mode,
+            "_note": lambda hands: self.noted,
+            "_stack": self.stack,
             "take": self.take,
             "_start_count": lambda hands: object(),
             "_count_changed": self.count_changed,
@@ -169,6 +180,12 @@ class World:
         ]
         return [x for x in lines if kind is None or x["event"] == kind]
 
+    def events_kept(self, out, kind):
+        """The lines of one kind in the log a finished teardown kept."""
+        folder = Path(out.rsplit("Log and pictures: ", 1)[1])
+        lines = (folder / "log.jsonl").read_text(encoding="utf-8").splitlines()
+        return [x for x in map(json.loads, lines) if x["event"] == kind]
+
     def mark_origin(self, hands):
         self.place.origin = PICTURE
         self.place.x = self.place.y = 0
@@ -206,6 +223,23 @@ class World:
             return "human"
         return "one" if self.quantity == 1 else "many"
 
+    def read_mode(self, hands, frame):
+        """The prompt is there only with a block in hand in Magnet Rise."""
+        return self.mode if self.hand and self.form == "magnet" else None
+
+    def count(self, item):
+        return self.stock.get(item, self.spare.get(item, 0))
+
+    def add(self, item, by):
+        held = self.stock if item in self.stock else self.spare
+        held[item] = held.get(item, 0) + by
+
+    def stack(self, hands, item):
+        if not self.count(item):
+            return None
+        self.cursor = item
+        return (4, 1, {T: 2, G: 4, SOIL: 10}[item]), self.mark()
+
     def ascend(self, hands, steps):
         assert self.form == "magnet"
         self.rises += steps
@@ -229,12 +263,12 @@ class World:
         return 4, 1, {T: 2, G: 4}[item]
 
     def goto(self, hands, page, row, column):
-        self.cursor = {2: T, 4: G}.get(column)
+        self.cursor = {2: T, 4: G, 10: SOIL}.get(column)
 
     def mark(self):
         # A picture per number, as unlike the next number's as lettering is:
         # `same_count` allows for a move of one pixel.
-        count = self.stock.get(self.cursor or T, 0)
+        count = self.count(self.cursor or T)
         return np.random.default_rng(count).integers(0, 2, (32, 32), np.uint8)
 
     def press_if(self, hands, button, require, step, why, confirm=None):
@@ -245,8 +279,18 @@ class World:
         self.at_press.append(self.last_line())
         if self.kill_at == "A":
             raise KeyboardInterrupt
-        self.seen, self.placed_now = None, False
+        self.seen, self.placed_now, self.noted = None, False, False
         if self.drop is None:
+            return
+        if self.form == "magnet" and self.mode:
+            # The cell under the character takes the block in hand.
+            out = self.ground.get(self.at(), SOIL)
+            self.ground[self.at()] = self.hand
+            self.add(self.hand, -1)
+            self.add(out, 1)
+            self.placed_now = self.noted = True
+            if self.kill_at == "A after":
+                raise KeyboardInterrupt
             return
         dx, dy = DIRS[self.place.facing]
         cell = (
@@ -379,7 +423,7 @@ def world(tmp_path, monkeypatch):
     return World(tmp_path)
 
 
-def use_blueprint(world, tmp_path, layers):
+def use_blueprint(world, tmp_path, layers, sunk=0):
     folder = tmp_path / "fixtures" / "pokopia" / "blueprints"
     folder.mkdir(parents=True, exist_ok=True)
     data = {
@@ -392,6 +436,7 @@ def use_blueprint(world, tmp_path, layers):
         "axes": {"row0": "back", "col0": "left", "layer0": "bottom"},
         "palette": {"T": T, "G": G},
         "layers": [{"rows": rows} for rows in layers],
+        "sunk": sunk,
     }
     (folder / "t.yaml").write_text(yaml.safe_dump(data, allow_unicode=True), "utf-8")
     world.blueprint = "t"
@@ -1293,3 +1338,117 @@ def test_a_descent_that_fails_while_transformed_still_changes_back(world, tmp_pa
     with pytest.raises(RoutineStopped, match="the placing context is gone"):
         world.build()
     assert world.form == "human" and world.transforms[-1][0] == "off"
+
+
+FLOOR = [["TT"], ["G."]]
+
+
+def test_a_sunk_layer_replaces_the_ground_and_teardown_puts_it_back(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOOR, sunk=1)
+    assert "2 ground cells replaced, 1 blocks placed" in world.build()
+    assert world.ground == {(2, 2): T, (3, 2): T} and world.blocks[(2, 2)] == [G]
+    assert world.spare == {SOIL: 36} and world.stock == {T: 68, G: 98}
+    assert world.mode is False and world.form == "human"
+    assert [line["was"] for line in world.events("replaced")] == [SOIL, SOIL]
+    # Every swap from on top of its cell, each with its own change of form.
+    # From the end nearest the stand of the picture taken before.
+    assert [at for how, at in world.transforms if how == "on"] == [(3, 2), (2, 2)]
+    world.transforms.clear()
+    assert "2 ground cells put back as they were" in world.teardown()
+    assert world.ground == {(2, 2): SOIL, (3, 2): SOIL}
+    assert world.spare == {SOIL: 34} and world.stock == {T: 70, G: 99}
+    assert world.mode is False and world.form == "human"
+    # The block first, then the ground in the reverse of the order it was laid.
+    assert [at for how, at in world.transforms if how == "on"][-2:] == [(2, 2), (3, 2)]
+
+
+def test_a_blueprint_of_ground_cells_alone_is_built_and_put_back(world, tmp_path):
+    use_blueprint(world, tmp_path, [["TG"]], sunk=1)
+    assert "2 ground cells replaced, 0 blocks placed" in world.build()
+    assert world.ground == {(2, 2): T, (3, 2): G} and world.place.facing == "n"
+    assert "taken down: 0 columns" in world.teardown()
+    assert set(world.ground.values()) == {SOIL}
+    assert world.spare == {SOIL: 34} and world.stock == {T: 70, G: 99}
+
+
+def test_what_cannot_be_laid_is_refused_before_any_input(world, tmp_path):
+    use_blueprint(world, tmp_path, [["T"], ["T"], ["G"]], sunk=2)
+    with pytest.raises(RoutineStopped, match="deeper than one layer in the ground"):
+        world.build()
+    use_blueprint(world, tmp_path, [["T"], ["T"]], sunk=1)
+    with pytest.raises(RoutineStopped, match="never seen to show"):
+        world.build()
+    assert world.inputs == [] and world.ground == {}
+
+
+def test_a_swap_that_does_nothing_is_done_again(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOOR, sunk=1)
+    misplace(world, 1, None)
+    assert "2 ground cells replaced" in world.build()
+    assert len(world.events("not_replaced")) == 1
+    assert world.ground == {(2, 2): T, (3, 2): T}
+
+
+def test_ground_of_a_kind_that_is_not_known_stops_the_build(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOOR, sunk=1)
+    world.ground[(3, 2)] = "岩石"
+    with pytest.raises(RoutineStopped, match="what lies there is not known"):
+        world.build()
+    assert world.events()[-1]["event"] == "replacing"
+    assert world.form == "human" and world.mode is False
+    assert world.inputs.count("A") == 1
+    with pytest.raises(RoutineStopped, match="do not say what lies there now"):
+        world.teardown()
+    assert world.inputs.count("A") == 1
+
+
+@pytest.mark.parametrize("when", ["A", "A after"])
+def test_a_swap_cut_off_is_settled_by_the_counts_kept_before_it(world, tmp_path, when):
+    use_blueprint(world, tmp_path, FLOOR, sunk=1)
+    world.kill_at = when
+    with pytest.raises(KeyboardInterrupt):
+        world.build()
+    assert world.events()[-1]["event"] == "replacing"
+    world.restart()
+    out = world.teardown()
+    settled = "replaced" if when == "A after" else "not_replaced"
+    assert world.events_kept(out, settled)[0]["how"] == "after a restart"
+    assert ("1 ground cells put back" in out) == (when == "A after")
+    assert set(world.ground.values()) <= {SOIL}
+    assert world.spare == {SOIL: 34} and world.stock == {T: 70, G: 99}
+    assert world.mode is False
+
+
+def test_a_swap_back_cut_off_is_not_done_twice(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOOR, sunk=1)
+    world.build()
+    world.kill_at = "A after"
+    with pytest.raises(KeyboardInterrupt):
+        world.teardown()
+    assert world.ground == {(2, 2): SOIL, (3, 2): T}
+    world.restart()
+    presses = world.inputs.count("A")
+    out = world.teardown()
+    assert world.events_kept(out, "restored")[0]["how"] == "after a restart"
+    assert world.inputs.count("A") == presses + 1
+    assert set(world.ground.values()) == {SOIL}
+    assert world.spare == {SOIL: 34} and world.stock == {T: 70, G: 99}
+
+
+def test_a_stop_in_replace_mode_leaves_the_ordinary_mode(world, tmp_path):
+    use_blueprint(world, tmp_path, FLOOR, sunk=1)
+    world.quantity = 4
+    with pytest.raises(RoutineStopped, match="no single block in replace mode"):
+        world.build()
+    assert world.mode is False and world.form == "human" and world.ground == {}
+    world.quantity = 1
+    assert "taken down: 0 columns" in world.teardown()
+    assert world.spare == {SOIL: 34} and world.stock == {T: 70, G: 99}
+
+
+def test_replace_mode_left_on_is_put_right_before_a_high_block(world, tmp_path):
+    use_blueprint(world, tmp_path, TOWER)
+    world.mode = True
+    assert "7 blocks placed and seen" in world.build()
+    assert world.mode is False and world.ground == {}
+    assert world.blocks[(2, 2)] == [T, G, T, G, T]

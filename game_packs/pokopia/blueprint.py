@@ -22,6 +22,9 @@ A blueprint is a YAML mapping:
         facing: <text>            # optional
         confidence: ...           # optional
         by: human                 # optional; the only value until a piece builder exists
+    sunk: <N>                     # optional, 0 when left out: the lowest N
+                                  # layers lie in the ground, their blocks
+                                  # in place of ground cells
     source: <text>                # optional
     unsure: [<text>, ...]         # optional
 
@@ -94,6 +97,7 @@ _TOP = {
     "layers",
     "ops",
     "pieces",
+    "sunk",
     "source",
     "unsure",
 }
@@ -157,6 +161,8 @@ class Blueprint:
     # of the operations that grid cell [row 0, col 0] of layer 0 stands for.
     ops: int = 0
     origin: tuple[int, int, int] = (0, 0, 0)
+    # How many of the lowest layers lie in the ground.
+    sunk: int = 0
 
 
 @dataclass
@@ -626,6 +632,10 @@ def parse(data: dict) -> tuple[Blueprint, list[str]]:
         data, dims["width"], dims["depth"], len(layers), errors, origin
     )
     unsure = data.get("unsure") or []
+    sunk = data.get("sunk", 0)
+    if not _whole(sunk) or not 0 <= sunk <= len(layers):
+        errors.append("sunk: must be a whole number from 0 to the number of layers")
+        sunk = 0
     blueprint = Blueprint(
         name=str(data.get("name") or ""),
         width=dims["width"],
@@ -637,6 +647,7 @@ def parse(data: dict) -> tuple[Blueprint, list[str]]:
         unsure=[str(line) for line in unsure] if isinstance(unsure, list) else [],
         ops=op_count,
         origin=origin,
+        sunk=sunk,
     )
     if not blueprint.name:
         errors.append("name: is missing")
@@ -712,6 +723,11 @@ def _summary(blueprint: Blueprint) -> list[str]:
         lines.append(
             f"  from {blueprint.ops} operation(s); row 0, col 0 of layer 0 is "
             f"their x={x}, y={y}, z={z}"
+        )
+    if blueprint.sunk:
+        lines.append(
+            f"  the lowest {blueprint.sunk} layer(s) lie in the ground, in place "
+            "of ground cells"
         )
     lines += [f"  {item}: {count}" for item, count in total.items()]
     for index, counts in enumerate(per_layer):

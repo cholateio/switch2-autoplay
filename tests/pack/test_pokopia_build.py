@@ -29,8 +29,9 @@ def blueprint(name: str):
     return parsed
 
 
-def custom(rows_per_layer: list[list[str]]):
+def custom(rows_per_layer: list[list[str]], sunk: int = 0):
     data = {
+        "sunk": sunk,
         "name": "t",
         "size": {
             "width": len(rows_per_layer[0][0]),
@@ -342,3 +343,33 @@ def test_a_column_goes_as_high_as_the_reach_and_floats_only_where_measured():
     with pytest.raises(build.Unbuildable) as caught:
         build.build_order(build.cells(high), 2, 1, ALL, 5, floats=(2, 3))
     assert caught.value.cells == {(3, 2, 4): "nothing under it"}
+
+
+def test_a_sunk_layer_is_the_ground_and_the_next_one_stands_on_it():
+    shop = custom([["TT", "T."], ["G.", ".."]], sunk=1)
+    assert build.floor(shop) == {(2, 3): T, (3, 3): T, (2, 2): T}
+    assert build.cells(shop) == {(2, 3, 1): G}
+    assert build.unseen(build.cells(shop), {(G, T)}, build.floor(shop)) == []
+    assert build.unseen(build.cells(shop), {(G, build.GROUND)}, build.floor(shop)) == [
+        (2, 3, 1)
+    ]
+    assert build.expected(shop, -1) == ["y\\x 2  3", "  3 T0 T0", "  2 T0 ."]
+    assert build.expected(shop, 0) == ["y\\x 2  3", "  3 G1 T0", "  2 T0 ."]
+
+    with pytest.raises(build.Unbuildable) as caught:
+        build.floor(custom([["T"], ["G"], ["T"]], sunk=2))
+    assert caught.value.cells == {(2, 2, -1): "deeper than one layer in the ground"}
+    assert build.floor(custom([["T"]])) == {}
+
+
+def test_the_ground_is_replaced_row_by_row_from_the_near_end():
+    spots = [(x, y) for x in (2, 3, 4) for y in (2, 3)]
+    assert build.floor_order(spots, (1, 1)) == [
+        (2, 2),
+        (3, 2),
+        (4, 2),
+        (4, 3),
+        (3, 3),
+        (2, 3),
+    ]
+    assert build.floor_order([(2, 2), (3, 2)], (5, 1)) == [(3, 2), (2, 2)]

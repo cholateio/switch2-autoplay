@@ -106,6 +106,40 @@ def _prompt(hands, frame, name: str) -> bool:
     return checks.prompt_score(frame, hands.template(f"prompt_{name}.png")) >= SEEN
 
 
+# The last columns of the mode prompt, where its two wordings differ.
+MODE_TAIL = 60
+
+
+def _mode(hands, frame) -> bool | None:
+    """Magnet Rise with a block in hand: True in replace mode (A puts the
+    block in place of the one under the character), False in the ordinary
+    mode, None when the prompt row shows neither. The prompt names the mode
+    RS would change to. On its own wording a prompt scored 0.97 and above,
+    on the other 0.00 (2026-12-26, 14 frames, day and dusk)."""
+    for name, replace in (("mode_on", True), ("mode_off", False)):
+        wanted = hands.template(f"prompt_{name}.png")
+        if checks.prompt_tail_score(frame, wanted, MODE_TAIL) >= SEEN:
+            return replace
+    return None
+
+
+def _set_mode(hands, replace: bool, step: str) -> None:
+    """The mode stays as it was left through a change of form and of item."""
+    for press in (1, 2):
+        mode = _mode(hands, hands.frame())
+        if mode is None:
+            # RS is not pressed on a mode that is not known.
+            raise RoutineStopped("the mode prompt cannot be read", step=step)
+        if mode is replace:
+            return
+        if press == 1:
+            hands.press("RS")
+            hands.wait(900)
+    raise RoutineStopped(
+        f"the mode did not become {'replace' if replace else 'ordinary'}", step=step
+    )
+
+
 @routine(
     "Set the camera to a fixed view. top: straight down, the map view; the "
     "grid is level on screen. build: steep, for work on the ground. mid: for "
@@ -1323,6 +1357,9 @@ REACH = 3
 # Above REACH a block goes on in Magnet Rise: the rises of RISE_MS from the
 # ground that put it on a column of 3 and of 4 (2026-12-26, 3 blocks each).
 RISES = {4: 3, 5: 5}
+# What a ground cell was seen to be made of: the kinds a replaced cell is
+# looked for under in the bag. Sand path only (2026-12-26, 3 cells).
+GROUND = ("普通的土",)
 PLACE_PITCH = {1: 650, 2: 650, 3: 1350}
 # Human form, nothing under the cell down to the ground and a block of its
 # layer beside it: the pitch that puts the preview on that layer (2026-12-26).
@@ -1730,9 +1767,13 @@ def _place_one(hands, log, job, held, heights, over) -> None:
 
 def _leave_form(hands) -> None:
     """After a stop in Magnet Rise, for `teardown`, which starts from the
-    human form: the bag closed, down on the ground and changed back. Each is
-    tried whatever became of the one before, and a stop in here is dropped:
-    the one that led here is the one to report."""
+    human form: the bag closed, the ordinary mode, down on the ground and
+    changed back. Each is tried whatever became of the one before, and a stop
+    in here is dropped: the one that led here is the one to report."""
+
+    def ordinary(hands) -> None:
+        if hands.context() == "placing" and _mode(hands, hands.frame()):
+            _set_mode(hands, False, "stop")
 
     def land(hands) -> None:
         if hands.context() == "placing":
@@ -1740,11 +1781,170 @@ def _leave_form(hands) -> None:
             for _ in range(2):
                 _descend(hands)
 
-    for stage in (_close_bag, land, _untransform):
+    for stage in (_close_bag, ordinary, land, _untransform):
         try:
             stage(hands)
         except RoutineStopped:
             continue
+
+
+# Where an item was last found in the bag: tried first, and believed only
+# when the name label there still reads the item.
+_stacks: dict = {}
+
+
+def _stack(hands, item: str):
+    """Where `item` sits in the bag and the picture of its count: ((page,
+    row, column), mark), or None when the bag has none. Leaves the bag
+    closed."""
+    wanted = _label(hands, item)
+    found = None
+    if item in _stacks:
+        _goto(hands, *_stacks[item])
+        label = checks.bag_label(hands.frame())
+        if label is not None and checks.same_label(label, wanted):
+            found = _stacks[item]
+    if found is None:
+        try:
+            found = _stacks[item] = _find(hands, item)
+        except RoutineStopped:
+            _stacks.pop(item, None)
+            return None
+    mark = checks.count_mark(hands.frame(), found[1:])
+    _close_bag(hands)
+    return tuple(found), mark
+
+
+def _same_stack(one, other) -> bool:
+    if one is None or other is None:
+        return one is other
+    return one[0] == other[0] and checks.same_count(one[1], other[1])
+
+
+def _swap(hands, log, spot, item: str, expect, events) -> str:
+    """Human form, on `spot`: the ground cell under the character becomes
+    `item`, by Magnet Rise in replace mode. Returns the kind that came out,
+    one of `expect`: the one whose bag count changed. `events` names the log
+    lines written before A and after the swap is confirmed by the pick-up
+    note and both counts. Ends in the human form, the facing not known; the
+    mode is ordinary again."""
+    before_a, after_swap = events
+    cell = [spot[0], spot[1], 0]
+    step = f"ground {tuple(spot)}"
+    for attempt in (1, 2):
+        if _in_hand(hands, hands.frame()) is not None:
+            put_away(hands)
+        here = _camera_ref(hands, log)
+        if _pp(here) < PP_LOW:
+            _eat(hands, *PP_FOOD, 1)
+        before = {kind: _stack(hands, kind) for kind in expect}
+        stock = _stack(hands, item)
+        if stock is None:
+            raise RoutineStopped(f"{item} is not in the bag", step=step)
+        # Kept for a run that is cut off after A: these say what A did.
+        for kind, seen in ((item, stock), *before.items()):
+            name = f"swap-{kind.encode().hex()}.png"
+            if seen is None:
+                (log.folder / name).unlink(missing_ok=True)
+            else:
+                log.picture(name, seen[1] * 255)
+        magnet_on(hands)
+        try:
+            _square(hands)
+            take(hands, item, stock[0][0])
+            held = _start_count(hands)
+            _descend(hands)
+            _pitch(hands, PITCH["build"])
+            _set_mode(hands, True, step)
+            for _ in range(30):
+                if not _note(hands):
+                    break
+                hands.wait(200)
+            log.write(before_a, cell=cell, item=item)
+            _press_if(
+                hands,
+                "A",
+                lambda frame: _in_hand(hands, frame) == "one" and _mode(hands, frame),
+                step,
+                "no single block in replace mode was in hand when A was about to be sent",
+            )
+            noted = False
+            for _ in range(27):
+                hands.wait(150)
+                if _note(hands):
+                    noted = True
+                    break
+            hands.wait(900)
+            try:
+                counted = _count_changed(hands, held, step)
+            except RoutineStopped as stop:
+                _close_bag(hands)
+                raise RoutineStopped(
+                    f"{stop} Stopped at {step}: whether the ground was replaced "
+                    "is not known; the bag is closed",
+                    step=step,
+                ) from None
+            _set_mode(hands, False, step)
+        except RoutineStopped:
+            _leave_form(hands)
+            raise
+        _descend(hands)
+        _change_back(hands, here, step)
+        _place.facing = None
+        came = [
+            kind
+            for kind in expect
+            if not _same_stack(before[kind], _stack(hands, kind))
+        ]
+        hands.log(
+            routine="swap",
+            cell=cell,
+            attempt=attempt,
+            noted=noted,
+            counted=counted,
+            came=came,
+        )
+        if noted and counted and len(came) == 1:
+            log.write(after_swap, cell=cell, item=item, was=came[0])
+            return came[0]
+        if not noted and not counted and not came:
+            log.write("not_replaced", cell=cell, attempt=attempt)
+            continue
+        raise RoutineStopped(
+            f"{step}: the pick-up note {'came' if noted else 'did not come'}, the "
+            f"count of {item} {'changed' if counted else 'did not change'}, and of "
+            f"the kinds a ground cell is known to be made of {came or 'none'} "
+            "changed: what lies there is not known. Call teardown",
+            step=step,
+        )
+    raise RoutineStopped(
+        f"two presses replaced nothing on {tuple(spot)}. Call teardown", step=step
+    )
+
+
+def _mode_off(hands, log, item: str, page: int) -> None:
+    """Human form: leave replace mode, which a run cut off inside a swap can
+    have left on. The prompt that tells the mode is there only with a block
+    in hand in Magnet Rise. Ends in the human form, the facing not known."""
+    here = _camera_ref(hands, log)
+    magnet_on(hands)
+    try:
+        take(hands, item, page)
+        _set_mode(hands, False, "mode")
+        _descend(hands)
+    except RoutineStopped:
+        _leave_form(hands)
+        raise
+    _change_back(hands, here, "mode")
+    _place.facing = None
+
+
+def _refacing(hands, heights, over=()) -> None:
+    """Human form on open ground, the facing not known (a swap of the ground
+    leaves any): a half turn made as two quarters ends on north whatever the
+    facing was."""
+    _place.facing = "s"
+    _turn(hands, "n", heights, over)
 
 
 def _place_high(hands, log, job, page: int, heights, over) -> None:
@@ -1772,6 +1972,8 @@ def _place_high(hands, log, job, page: int, heights, over) -> None:
             _pitch(hands, PITCH["mid"])
             _ascend(hands, RISES[layer])
             hands.wait(300)
+            # In replace mode A would swap a block of the column.
+            _set_mode(hands, False, step)
             log.write(
                 "placing", cell=list(job.cell), item=job.item, stand=list(job.stand)
             )
@@ -1846,7 +2048,10 @@ def _place_high(hands, log, job, page: int, heights, over) -> None:
     "character stands on: that cell becomes the origin (0, 0) and the "
     "footprint starts two cells east and two cells north of it. Layers 1 to 3 "
     "are placed in the human form, layers 4 and 5 in Magnet Rise (it changes "
-    "form at the stand and back, and eats 原味沙拉 when PP is low). "
+    "form at the stand and back, and eats 原味沙拉 when PP is low). With "
+    "`sunk: 1` the lowest layer is laid in the ground first: on each of its "
+    "cells the ground cell is replaced in Magnet Rise's replace mode, and "
+    "what it was made of is logged for `teardown`. "
     "A cell of layer 2 or 3 may have nothing under it down to the ground when "
     "a block of its layer is beside it, directly or through other such cells. "
     "Refuses before any input when a cell cannot be placed (nothing under it "
@@ -1874,15 +2079,19 @@ def build(hands, blueprint):
         )
     except plans.Unbuildable as exc:
         raise RoutineStopped(str(exc), step="plan") from None
-    unseen = plans.unseen(cells, SEEN_ON)
+    try:
+        floor = plans.floor(plan)
+    except plans.Unbuildable as exc:
+        raise RoutineStopped(str(exc), step="plan") from None
+    unseen = plans.unseen(cells, SEEN_ON, floor)
     if unseen:
         raise RoutineStopped(
             f"{len(unseen)} blocks lie on a kind they were never seen to show on, "
             f"the first at {unseen[0]}",
             step="plan",
         )
-    items = sorted(set(cells.values()))
-    for item in items:
+    items = sorted({*cells.values(), *floor.values()})
+    for item in (*items, *(GROUND if floor else ())):
         _label(hands, item)
     log = _Log(ACTIVE)
     if log.path.exists():
@@ -1903,8 +2112,19 @@ def build(hands, blueprint):
         log.picture(f"count-{item.encode().hex()}.png", mark * 255)
         stock[item] = [page, row, column]
     _close_bag(hands)
+    ground = {}
+    for kind in GROUND if floor else ():
+        found = _stack(hands, kind)
+        ground[kind] = None if found is None else list(found[0])
+        if found is not None:
+            log.picture(f"count-{kind.encode().hex()}.png", found[1] * 255)
     log.write(
-        "start", blueprint=blueprint, width=plan.width, depth=plan.depth, stock=stock
+        "start",
+        blueprint=blueprint,
+        width=plan.width,
+        depth=plan.depth,
+        stock=stock,
+        ground=ground,
     )
     heights: dict = {}
     over: set = set()
@@ -1918,6 +2138,14 @@ def build(hands, blueprint):
     for corner in ring:
         _go(hands, corner, heights, area, log)
     _photos(hands, log, "before", plan.width, plan.depth, heights, area)
+    if floor:
+        for spot in plans.floor_order(floor, (_place.x, _place.y)):
+            _go(hands, spot, heights, area, log)
+            _swap(hands, log, spot, floor[spot], GROUND, ("replacing", "replaced"))
+        saved = _photos(hands, log, "floor", plan.width, plan.depth, heights, area)
+        log.write(
+            "floor", cells=len(floor), pictures=saved, expected=plans.expected(plan, -1)
+        )
     held, held_item, layer = None, None, 1
     for job in jobs:
         if job.cell[2] != layer:
@@ -1925,6 +2153,11 @@ def build(hands, blueprint):
             layer, held_item = job.cell[2], None
         for attempt in (1, 2):
             _go(hands, job.stand, heights, area, log, avoid=(job.cell[:2],))
+            if _place.facing is None:
+                # Left so by the swaps of the ground. A half turn is made as
+                # two quarters, and those end on `job.facing` whatever the
+                # facing was.
+                _place.facing = _BACK[job.facing]
             if _place.facing != job.facing:
                 _turn(hands, job.facing, heights, over)
                 held_item = None
@@ -1949,14 +2182,19 @@ def build(hands, blueprint):
                 # half turn is made as two quarters, and those end on
                 # `job.facing` whatever the facing was.
                 _place.facing = _BACK[job.facing]
-    _finish_layer(hands, log, plan, layer, heights, area)
+    if jobs:
+        _finish_layer(hands, log, plan, layer, heights, area)
     _go(hands, (plans.BASE[0] + plan.width // 2, 0), heights, area, log)
     views = _views(hands, log)
     _go(hands, (0, 0), heights, area, log)
-    log.write("built", blocks=len(jobs))
+    if _place.facing is None:
+        _refacing(hands, heights, over)
+    log.write("built", blocks=len(jobs), ground=len(floor))
+    laid = f"{len(floor)} ground cells replaced, " if floor else ""
     return (
-        f"built {blueprint}: {len(jobs)} blocks placed and seen. Pictures of every "
-        f"layer and {len(views)} side views are in {log.folder}. Take it down with teardown"
+        f"built {blueprint}: {laid}{len(jobs)} blocks placed and seen. Pictures of "
+        f"every layer and {len(views)} side views are in {log.folder}. Take it down "
+        "with teardown"
     )
 
 
@@ -2451,12 +2689,26 @@ def _lowest(take, done: int, unsure: bool = False) -> int:
 def _read_log(log):
     """What the log says stands on the site: confirmed cells, the cell whose
     placing was never confirmed, blocks broken per column so far, the columns
-    emptied, and the column whose last line is a `breaking` without `broke`."""
+    emptied, and the column whose last line is a `breaking` without `broke`.
+    Then the ground: the cells replaced and not put back, in the order they
+    were replaced, as (item, what it was); and the swap whose line before A
+    has nothing after it, as (event, cell, item)."""
     placed, pending, broke, emptied, unsure, start = {}, None, {}, set(), None, None
+    laid, swapping = {}, None
     for line in log.events():
         event = line["event"]
         if event == "start":
             start = line
+        elif event in ("replacing", "restoring"):
+            swapping = (event, tuple(line["cell"][:2]), line["item"])
+        elif event == "replaced":
+            laid[tuple(line["cell"][:2])] = (line["item"], line["was"])
+            swapping = None
+        elif event == "restored":
+            laid.pop(tuple(line["cell"][:2]), None)
+            swapping = None
+        elif event == "not_replaced":
+            swapping = None
         elif event == "placing":
             pending = tuple(line["cell"])
         elif event == "placed":
@@ -2477,7 +2729,47 @@ def _read_log(log):
         elif event == "emptied":
             emptied.add(tuple(line["column"]))
             unsure = None
-    return start, placed, pending, broke, emptied, unsure
+    return start, placed, pending, broke, emptied, unsure, laid, swapping
+
+
+def _settle_swap(hands, log, swapping, laid) -> None:
+    """A swap the run was cut off in, after its line before A: the count
+    pictures kept before A say whether the ground was replaced and what came
+    out."""
+    event, spot, item = swapping
+    cell = [spot[0], spot[1], 0]
+
+    def changed(kind: str) -> bool:
+        saved = checks.cv2.imread(
+            str(log.folder / f"swap-{kind.encode().hex()}.png"), 0
+        )
+        now = _stack(hands, kind)
+        if saved is None or now is None:
+            return (saved is None) != (now is None)
+        return not checks.same_count(now[1], (saved > 127).astype("uint8"))
+
+    if not changed(item):
+        log.write("not_replaced", cell=cell, how="after a restart")
+        return
+    if event == "replacing":
+        came = [kind for kind in GROUND if changed(kind)]
+        if len(came) == 1:
+            log.write(
+                "replaced", cell=cell, item=item, was=came[0], how="after a restart"
+            )
+            laid[spot] = (item, came[0])
+            return
+    elif spot in laid and changed(laid[spot][0]):
+        log.write(
+            "restored", cell=cell, item=item, was=laid[spot][0], how="after a restart"
+        )
+        del laid[spot]
+        return
+    raise RoutineStopped(
+        f"the swap on {spot} was cut off and the bag counts do not say what "
+        "lies there now. Nothing more was done",
+        step=f"ground {spot}",
+    )
 
 
 @routine(
@@ -2486,14 +2778,16 @@ def _read_log(log):
     "with Magnet Rise there, breaks the column from the top down (each layer "
     "aimed at from its own height, Y only under the break prompt; a column "
     "with a floating block from the ground up instead), changes "
-    "back and walks into the emptied cell. Eats 原味沙拉 when PP runs low. In "
+    "back and walks into the emptied cell. Then puts back every ground cell "
+    "the build replaced, as what the log says it was, last one first. Eats "
+    "原味沙拉 when PP runs low. In "
     "a new run it first checks the position against the picture of the "
     "origin and breaks nothing if that fails. Ends by comparing the bag "
     "counts with those before the build."
 )
 def teardown(hands):
     log = _Log(ACTIVE)
-    start, placed, pending, broke, emptied, unsure = _read_log(log)
+    start, placed, pending, broke, emptied, unsure, laid, swapping = _read_log(log)
     if start is None:
         raise RoutineStopped("there is no build to take down", step="read the log")
     width, depth = start["width"], start["depth"]
@@ -2571,9 +2865,31 @@ def teardown(hands):
                 step=step,
             )
         log.write("step")
+    if swapping is not None:
+        _settle_swap(hands, log, swapping, laid)
+    back = len(laid)
+    for spot, (item, was) in reversed(list(laid.items())):
+        _go(hands, spot, standing, area, log)
+        _swap(hands, log, spot, was, (item,), ("restoring", "restored"))
+    if swapping is not None and not back:
+        # No swap back followed the one that was cut off, to set the mode.
+        item, (page, _, _) = next(iter(start["stock"].items()))
+        _mode_off(hands, log, item, page)
     after = _photos(hands, log, "after", width, depth, {}, area)
     _go(hands, (0, 0), {}, area, log)
+    if _place.facing is None:
+        _refacing(hands, {})
     differ = []
+    for kind in start.get("ground") or {}:
+        now = _stack(hands, kind)
+        saved = checks.cv2.imread(
+            str(log.folder / f"count-{kind.encode().hex()}.png"), 0
+        )
+        if (saved is None) != (now is None) or (
+            now is not None
+            and not checks.same_count(now[1], (saved > 127).astype("uint8"))
+        ):
+            differ.append(kind)
     for item, (page, row, column) in start["stock"].items():
         _goto(hands, page, row, column)
         mark = checks.count_mark(hands.frame(), (row, column))
@@ -2593,7 +2909,8 @@ def teardown(hands):
     log.write("done", pictures=after)
     kept = ACTIVE.with_name(f"{time.strftime('%Y%m%d-%H%M%S')}-{start['blueprint']}")
     ACTIVE.rename(kept)
+    ground = f" {back} ground cells put back as they were;" if back else ""
     return (
-        f"taken down: {len(order)} columns, every one logged as emptied; the bag "
-        f"counts are what they were before the build. Log and pictures: {kept}"
+        f"taken down: {len(order)} columns, every one logged as emptied;{ground} the "
+        f"bag counts are what they were before the build. Log and pictures: {kept}"
     )

@@ -69,8 +69,9 @@ class Unbuildable(ValueError):
         super().__init__(f"{len(cells)} cells cannot be placed: {listed}")
 
 
-def cells(blueprint) -> dict[Cell, str]:
-    """Every block of the blueprint on the site: (x, y, h) -> item name."""
+def _all(blueprint) -> dict[Cell, str]:
+    """Every block of the blueprint: (x, y, h) -> item name, h 1 the layer
+    that stands on the ground and h 0 and below the layers in it."""
     found = {}
     for index, layer in enumerate(blueprint.layers):
         for row, line in enumerate(layer.rows):
@@ -79,10 +80,43 @@ def cells(blueprint) -> dict[Cell, str]:
                     spot = (
                         BASE[0] + col,
                         BASE[1] + blueprint.depth - 1 - row,
-                        index + 1,
+                        index + 1 - blueprint.sunk,
                     )
                     found[spot] = blueprint.palette[symbol]
     return found
+
+
+def cells(blueprint) -> dict[Cell, str]:
+    """Every block of the blueprint that stands on the site: (x, y, h) ->
+    item name."""
+    return {cell: item for cell, item in _all(blueprint).items() if cell[2] > 0}
+
+
+def floor(blueprint) -> dict[Spot, str]:
+    """The ground cells the blueprint replaces: (x, y) -> item name. Raises
+    Unbuildable for blocks deeper than the one layer a ground cell is."""
+    deep = {
+        cell: "deeper than one layer in the ground"
+        for cell in _all(blueprint)
+        if cell[2] < 0
+    }
+    if deep:
+        raise Unbuildable(deep)
+    return {cell[:2]: item for cell, item in _all(blueprint).items() if cell[2] == 0}
+
+
+def floor_order(spots, start: Spot = (0, 0)) -> list[Spot]:
+    """The ground cells in the order they are replaced: row by row from the
+    row nearest `start`, each row from the end the last one stopped at."""
+    order: list[Spot] = []
+    at = start
+    for y in sorted({spot[1] for spot in spots}, key=lambda y: (abs(y - start[1]), y)):
+        row = sorted(spot for spot in spots if spot[1] == y)
+        if abs(row[-1][0] - at[0]) < abs(row[0][0] - at[0]):
+            row.reverse()
+        order += row
+        at = row[-1]
+    return order
 
 
 def site(width: int, depth: int) -> tuple[int, int, int, int]:
@@ -327,23 +361,33 @@ def _held(floating: set[Cell], standing: set[Cell]) -> set[Cell]:
     return held
 
 
-def unseen(cells: dict[Cell, str], seen_on: set[tuple[str, str]]) -> list[Cell]:
+def unseen(
+    cells: dict[Cell, str],
+    seen_on: set[tuple[str, str]],
+    floor: dict[Spot, str] | None = None,
+) -> list[Cell]:
     """The cells whose kind, on what lies under them, was never seen to show
-    in the top-down picture: (item, item under it or GROUND) not in `seen_on`."""
+    in the top-down picture: (item, item under it or GROUND) not in `seen_on`.
+    Under a cell of layer 1 lies the block of `floor` there, when it has one."""
     found = []
     for (x, y, h), item in sorted(cells.items()):
-        under = cells.get((x, y, h - 1), GROUND) if h > 1 else GROUND
+        under = (
+            cells.get((x, y, h - 1), GROUND)
+            if h > 1
+            else (floor or {}).get((x, y), GROUND)
+        )
         if (item, under) not in seen_on:
             found.append((x, y, h))
     return found
 
 
 def expected(blueprint, layer: int) -> list[str]:
-    """What the top-down picture should show once `layer` (0 is the bottom)
-    is finished: the topmost block of every column, north at the top, with
-    the site's x along the top and y down the side."""
+    """What the top-down picture should show once the site's layer
+    `layer` + 1 is finished (-1: the ground cells replaced): the topmost
+    block of every column, north at the top, with the site's x along the top
+    and y down the side."""
     symbols = {item: symbol for symbol, item in blueprint.palette.items()}
-    upto = {c: item for c, item in cells(blueprint).items() if c[2] <= layer + 1}
+    upto = {c: item for c, item in _all(blueprint).items() if c[2] <= layer + 1}
     xs = range(BASE[0], BASE[0] + blueprint.width)
     lines = ["y\\x " + " ".join(f"{x:<2}" for x in xs).rstrip()]
     for y in range(BASE[1] + blueprint.depth - 1, BASE[1] - 1, -1):

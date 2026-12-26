@@ -570,6 +570,25 @@ This check was added after the run above, so build and teardown were run once mo
 
 **Not tried on the console.** A block of layer 4 or 5 that does not appear or appears elsewhere; a quantity other than 1 at the press; a stop while transformed; PP low at the change; a restart half way up a tall column; a tall column that gives no pick-up note half way (once its two lowest blocks are gone it is faced by quarter turns, as a floating block of layer 3 is). These are covered by the model of the site in `tests/pack/test_pokopia_works.py` only. A block that appears on another cell is logged there on the layer it was let go at or the top of that column, whichever is higher: if it is elsewhere, `teardown` stops at that column with nothing broken there.
 
+## `build` with a floor (2026-12-26, dusk)
+
+A blueprint with `sunk: 1` has its lowest layer laid in the ground: `build` replaces those ground cells before it places any block, and `teardown` puts them back after the last column. Console, the routines run by `fixtures/pokopia/rt.py` and local scripts `fixtures/pokopia/f/k1.py` to `k3.py`; no model calls.
+
+**What was measured first (18:19 to 18:26, one cell of the sand path replaced and put back).**
+
+- Standing on the cell in Magnet Rise, at ground level and pitch 350, in replace mode: `A` swapped the cell under the character both ways, the pick-up note was on screen 0.75 to 0.9 s later, and the count of the block in hand changed.
+- The mode prompt reads 「變更模式：噴出」 in replace mode and 「變更模式：替換」 in the ordinary mode. Scored on its last 60 columns, a prompt read 0.97 to 1.00 on its own wording and 0.00 on the other (14 frames: 8 at dusk, 6 by day from the afternoon's pictures). Templates `prompt_mode_on.png` and `prompt_mode_off.png` (local).
+- The mode stays on through `magnet_off`, `magnet_on` and a change of the item in hand (1 of 1). So a routine that leaves it on makes the next `A` in Magnet Rise replace a block.
+- The change back on a replaced cell moved the character (−0.01, −0.04) and (−0.02, −0.04) cell; a step off the replaced cell read (1.04, 0.03) and the step back onto it (−1.05, −0.01).
+- No picture check of the cell under the character: `position.landed` found nothing there, and the share of that cell whose colour changed was 0.32 after a swap against 0.45 to 0.49 without one (the character covers it).
+- 普通的土 has a bag label now (cut on the console), so `take` and `_find` know it.
+
+**How a swap is confirmed.** Three things: the pick-up note, the count of the block in hand, and the count of one of the kinds a ground cell is known to be made of (`GROUND`, only 普通的土 so far). That kind goes into the log as `was`. Anything else stops.
+
+**Floor, local blueprint (2 wide, 1 deep, `sunk: 1`): 時尚石頭地磚 in the ground on (2, 2) and (3, 2), a 草原的草皮 on (2, 2).** Build 368 s: the two cells replaced from the east end, 68 s apart, each with the note, both counts and 普通的土 as what came out; the block on the floor counted and seen at (1.11, −0.01) from (1, 2) facing east. Teardown 285 s: the column, then (2, 2) and (3, 2) put back with 普通的土, 81 s apart, 時尚石頭地磚 coming out each time; the bag counts as before the build, 普通的土 included; origin check (−0.05, +0.07); the path bare in the picture after.
+
+**Not tried on the console.** Ground other than the sand path; a swap that does nothing; ground of a kind that is not known; a run cut off inside a swap and settled by the counts kept before `A`; leaving replace mode after such a run; a stop while in replace mode. These are covered by the model of the site in `tests/pack/test_pokopia_works.py` only.
+
 ## Easy to forget
 
 - **The pad becomes player 1.** While it is plugged into the dock, a single-player game listens to it and ignores the Joy-Con. To play by hand, unplug the OTG cable from the dock.
