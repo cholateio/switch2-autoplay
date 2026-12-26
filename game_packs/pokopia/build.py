@@ -95,13 +95,19 @@ def cells(blueprint) -> dict[Cell, str]:
 def floor(blueprint) -> dict[Spot, str]:
     """The ground cells the blueprint replaces: (x, y) -> item name. Raises
     Unbuildable for blocks deeper than the one layer a ground cell is."""
-    deep = {
-        cell: "deeper than one layer in the ground"
-        for cell in _all(blueprint)
-        if cell[2] < 0
-    }
-    if deep:
-        raise Unbuildable(deep)
+    if blueprint.sunk > 1:
+        # Whether or not the deeper layers hold a block: with them empty the
+        # blueprint would be read as one it is not.
+        raise Unbuildable(
+            {
+                cell: "deeper than one layer in the ground"
+                if cell[2] < 0
+                else f"sunk is {blueprint.sunk}: one layer in the ground at most"
+                for cell in _all(blueprint)
+                if cell[2] <= 0
+            }
+            or {(BASE[0], BASE[1], 0): f"sunk is {blueprint.sunk}: one layer at most"}
+        )
     return {cell[:2]: item for cell, item in _all(blueprint).items() if cell[2] == 0}
 
 

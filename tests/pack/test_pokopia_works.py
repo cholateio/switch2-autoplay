@@ -1394,7 +1394,8 @@ def test_ground_of_a_kind_that_is_not_known_stops_the_build(world, tmp_path):
     world.ground[(3, 2)] = "岩石"
     with pytest.raises(RoutineStopped, match="what lies there is not known"):
         world.build()
-    assert world.events()[-1]["event"] == "replacing"
+    assert [x["event"] for x in world.events()[-3:]] == ["mode", "replacing", "mode"]
+    assert world.events("replaced") == []
     assert world.form == "human" and world.mode is False
     assert world.inputs.count("A") == 1
     with pytest.raises(RoutineStopped, match="do not say what lies there now"):
@@ -1452,3 +1453,43 @@ def test_replace_mode_left_on_is_put_right_before_a_high_block(world, tmp_path):
     assert "7 blocks placed and seen" in world.build()
     assert world.mode is False and world.ground == {}
     assert world.blocks[(2, 2)] == [T, G, T, G, T]
+
+
+def test_replace_mode_left_by_a_cut_off_run_is_left_before_the_position_check(
+    world, tmp_path, monkeypatch
+):
+    use_blueprint(world, tmp_path, FLOOR, sunk=1)
+    world.kill_at = "A after"
+    with pytest.raises(KeyboardInterrupt):
+        world.build()
+    assert world.mode is True
+    world.restart()
+
+    def lost(hands):
+        raise RoutineStopped("the origin is not in sight", step="check")
+
+    monkeypatch.setitem(
+        world.routines["teardown"].run.__globals__, "check_position", lost
+    )
+    with pytest.raises(RoutineStopped, match="the origin is not in sight"):
+        world.teardown()
+    assert world.mode is False and world.form == "human"
+    assert world.events("mode")[-1]["replace"] is False
+    assert world.ground == {(3, 2): T}
+
+
+def test_an_empty_deep_layer_does_not_pass_for_a_floor(world, tmp_path):
+    use_blueprint(world, tmp_path, [["."], ["T"], ["G"]], sunk=2)
+    with pytest.raises(RoutineStopped, match="one layer in the ground at most"):
+        world.build()
+    assert world.inputs == [] and world.ground == {}
+
+
+def test_a_line_is_not_placed_in_replace_mode(world, monkeypatch):
+    scope = world.routines["build"].run.__globals__
+    monkeypatch.setitem(scope, "_still", lambda hands: PICTURE)
+    line = scope["_line"]
+    world.form, world.hand, world.mode = "magnet", T, True
+    with pytest.raises(RoutineStopped, match="replace mode is on"):
+        line(Hands(world), "e", 1, object())
+    assert "A" not in world.inputs

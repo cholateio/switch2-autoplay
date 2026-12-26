@@ -362,6 +362,13 @@ def _line(hands, direction: str, count: int, item: _InHand) -> int:
                     else "nothing is in hand"
                 )
                 raise RoutineStopped(f"{why}; {placed} placed", step=f"block {block}")
+            if _mode(hands, before):
+                raise RoutineStopped(
+                    "replace mode is on, A would swap the block under the "
+                    "character: press RS until the prompt reads 變更模式：替換; "
+                    f"{placed} placed",
+                    step=f"block {block}",
+                )
             hands.press("A")
             hands.wait(1300)
             change = checks.changed_fraction(before, hands.frame())
@@ -1315,8 +1322,9 @@ def eat_berries(hands, most):
 
 
 @routine(
-    "Bring the game to a state it can be left in: closes the bag, ends Magnet "
-    "Rise, puts away what the human form holds. Run by the program when a run ends."
+    "Bring the game to a state it can be left in: closes the bag, leaves "
+    "replace mode when the prompt shows it, ends Magnet Rise, puts away what "
+    "the human form holds. Run by the program when a run ends."
 )
 def leave(hands):
     done = []
@@ -1328,6 +1336,10 @@ def leave(hands):
         done.append("closed the bag")
     if hands.context() == "bag":
         raise RoutineStopped("the bag does not close", step="close the bag")
+    if hands.context() == "placing" and _mode(hands, hands.frame()):
+        # It outlasts the form: the next A in Magnet Rise would swap a block.
+        _set_mode(hands, False, "leave")
+        done.append("left replace mode")
     if hands.context() == "placing" or _confirm_open(hands):
         done.append(_untransform(hands))
     if hands.context() == "explore" and _prompt(hands, hands.frame(), "spit"):
@@ -1765,15 +1777,20 @@ def _place_one(hands, log, job, held, heights, over) -> None:
     )
 
 
-def _leave_form(hands) -> None:
+def _leave_form(hands, log=None) -> None:
     """After a stop in Magnet Rise, for `teardown`, which starts from the
     human form: the bag closed, the ordinary mode, down on the ground and
     changed back. Each is tried whatever became of the one before, and a stop
     in here is dropped: the one that led here is the one to report."""
 
     def ordinary(hands) -> None:
-        if hands.context() == "placing" and _mode(hands, hands.frame()):
+        if hands.context() != "placing":
+            return
+        mode = _mode(hands, hands.frame())
+        if mode:
             _set_mode(hands, False, "stop")
+        if mode is not None and log is not None:
+            log.write("mode", replace=False)
 
     def land(hands) -> None:
         if hands.context() == "placing":
@@ -1855,6 +1872,9 @@ def _swap(hands, log, spot, item: str, expect, events) -> str:
             held = _start_count(hands)
             _descend(hands)
             _pitch(hands, PITCH["build"])
+            # Written before RS: the mode outlasts the run, and a run that
+            # ends before the line below leaves it to `teardown`.
+            log.write("mode", replace=True)
             _set_mode(hands, True, step)
             for _ in range(30):
                 if not _note(hands):
@@ -1885,8 +1905,9 @@ def _swap(hands, log, spot, item: str, expect, events) -> str:
                     step=step,
                 ) from None
             _set_mode(hands, False, step)
+            log.write("mode", replace=False)
         except RoutineStopped:
-            _leave_form(hands)
+            _leave_form(hands, log)
             raise
         _descend(hands)
         _change_back(hands, here, step)
@@ -1923,14 +1944,16 @@ def _swap(hands, log, spot, item: str, expect, events) -> str:
 
 
 def _mode_off(hands, log, item: str, page: int) -> None:
-    """Human form: leave replace mode, which a run cut off inside a swap can
-    have left on. The prompt that tells the mode is there only with a block
-    in hand in Magnet Rise. Ends in the human form, the facing not known."""
+    """Human form: leave replace mode, which a run that ended inside a swap
+    can have left on. The prompt that tells the mode is there only with a
+    block in hand in Magnet Rise. Ends in the human form, the facing not
+    known."""
     here = _camera_ref(hands, log)
     magnet_on(hands)
     try:
         take(hands, item, page)
         _set_mode(hands, False, "mode")
+        log.write("mode", replace=False)
         _descend(hands)
     except RoutineStopped:
         _leave_form(hands)
@@ -2692,13 +2715,16 @@ def _read_log(log):
     emptied, and the column whose last line is a `breaking` without `broke`.
     Then the ground: the cells replaced and not put back, in the order they
     were replaced, as (item, what it was); and the swap whose line before A
-    has nothing after it, as (event, cell, item)."""
+    has nothing after it, as (event, cell, item). Last, whether replace mode
+    can still be on."""
     placed, pending, broke, emptied, unsure, start = {}, None, {}, set(), None, None
-    laid, swapping = {}, None
+    laid, swapping, mode = {}, None, False
     for line in log.events():
         event = line["event"]
         if event == "start":
             start = line
+        elif event == "mode":
+            mode = line["replace"]
         elif event in ("replacing", "restoring"):
             swapping = (event, tuple(line["cell"][:2]), line["item"])
         elif event == "replaced":
@@ -2729,7 +2755,7 @@ def _read_log(log):
         elif event == "emptied":
             emptied.add(tuple(line["column"]))
             unsure = None
-    return start, placed, pending, broke, emptied, unsure, laid, swapping
+    return start, placed, pending, broke, emptied, unsure, laid, swapping, mode
 
 
 def _settle_swap(hands, log, swapping, laid) -> None:
@@ -2787,7 +2813,9 @@ def _settle_swap(hands, log, swapping, laid) -> None:
 )
 def teardown(hands):
     log = _Log(ACTIVE)
-    start, placed, pending, broke, emptied, unsure, laid, swapping = _read_log(log)
+    (start, placed, pending, broke, emptied, unsure, laid, swapping, mode) = _read_log(
+        log
+    )
     if start is None:
         raise RoutineStopped("there is no build to take down", step="read the log")
     width, depth = start["width"], start["depth"]
@@ -2820,6 +2848,12 @@ def teardown(hands):
     # aim left it, and a step is measured under the top-down view only.
     _restore_camera(hands, log)
     _ready(hands, "start")
+    if mode:
+        # Before the check of the position, which can end the run: with the
+        # mode left on, the next A in Magnet Rise replaces a block.
+        item, (page, _, _) = next(iter(start["stock"].items()))
+        _mode_off(hands, log, item, page)
+        _refacing(hands, standing)
     log.write("teardown", restart=True, check=_origin_check(hands, log, standing, area))
     order = plans.teardown_order(
         left, width, depth, FACINGS, (0, 0), pending, low=STOPS
@@ -2871,10 +2905,6 @@ def teardown(hands):
     for spot, (item, was) in reversed(list(laid.items())):
         _go(hands, spot, standing, area, log)
         _swap(hands, log, spot, was, (item,), ("restoring", "restored"))
-    if swapping is not None and not back:
-        # No swap back followed the one that was cut off, to set the mode.
-        item, (page, _, _) = next(iter(start["stock"].items()))
-        _mode_off(hands, log, item, page)
     after = _photos(hands, log, "after", width, depth, {}, area)
     _go(hands, (0, 0), {}, area, log)
     if _place.facing is None:

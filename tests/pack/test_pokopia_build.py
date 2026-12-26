@@ -358,7 +358,14 @@ def test_a_sunk_layer_is_the_ground_and_the_next_one_stands_on_it():
 
     with pytest.raises(build.Unbuildable) as caught:
         build.floor(custom([["T"], ["G"], ["T"]], sunk=2))
-    assert caught.value.cells == {(2, 2, -1): "deeper than one layer in the ground"}
+    assert caught.value.cells == {
+        (2, 2, -1): "deeper than one layer in the ground",
+        (2, 2, 0): "sunk is 2: one layer in the ground at most",
+    }
+    # An empty or sparse deep layer does not make it a floor of one layer.
+    for layers in ([["."], ["T"], ["G"]], [["T."], ["TT"], ["G."]], [["."], ["."]]):
+        with pytest.raises(build.Unbuildable, match="one layer"):
+            build.floor(custom(layers, sunk=2))
     assert build.floor(custom([["T"]])) == {}
 
 
