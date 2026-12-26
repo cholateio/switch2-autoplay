@@ -29,7 +29,10 @@ PALEST = {"human": 255, "magnet": 110}
 # than the cell under it. For every px the cell moved, the human form's hair
 # moved 1.14 px (28 steps) and the Magnet Rise form 1.10 px (16 positions
 # against one reference picture), 2026-12-04.
-HEAD = {"human": 1.14, "magnet": 1.10}
+# "carrying" is the Magnet Rise form with an item in hand.
+HEAD = {"human": 1.14, "magnet": 1.10, "carrying": 1.10}
+# The form's round body from above at ground level, in px.
+BODY = (34, 46)
 
 
 def _fold(lines: np.ndarray) -> tuple[float, int]:
@@ -73,12 +76,36 @@ def tilt(top: np.ndarray) -> tuple[float, int] | None:
     return _fold(np.concatenate(found))
 
 
+def _body(area: np.ndarray, x: int, y: int) -> tuple[float, float] | None:
+    """The clearest circle of the body's size. The preview of the item in
+    hand lies over the character's cell and tints it: with soil in hand over
+    a blue tile the colour found nothing, or a piece 0.3 cell off the middle
+    (2026-12-26). Blocks standing about can hold such circles too."""
+    grey = cv2.medianBlur(cv2.cvtColor(area, cv2.COLOR_BGR2GRAY), 5)
+    found = cv2.HoughCircles(
+        grey,
+        cv2.HOUGH_GRADIENT,
+        1.5,
+        30,
+        param1=90,
+        param2=22,
+        minRadius=BODY[0],
+        maxRadius=BODY[1],
+    )
+    if found is None:
+        return None
+    return float(found[0][0][0]) + x, float(found[0][0][1]) + y
+
+
 def character(top: np.ndarray, form: str) -> tuple[float, float] | None:
     """Where the character is on screen (x, y): the middle of the largest
-    patch of its colour near the centre. `form` is human or magnet. A block
-    of the same colour next to the character can still be taken for it."""
-    low, high = COLOURS[form]
+    patch of its colour near the centre. `form` is human, magnet or
+    carrying. A block of the same colour next to the character can still be
+    taken for it."""
     x, y, w, h = NEAR
+    if form == "carrying":
+        return _body(top[y : y + h, x : x + w], x, y)
+    low, high = COLOURS[form]
     hsv = cv2.cvtColor(top[y : y + h, x : x + w], cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(hsv, np.array(low), np.array(high))
     count, labels, stats, centres = cv2.connectedComponentsWithStats(mask)

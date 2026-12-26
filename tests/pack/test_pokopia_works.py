@@ -200,7 +200,8 @@ class World:
         return "position confirmed"
 
     def step(self, hands, direction, form, step, loose=False):
-        assert self.form == form, "a step read for the other form"
+        shown = "carrying" if self.form == "magnet" and self.hand else self.form
+        assert shown == form, "a step read for another form"
         assert form == "human" or not (any(self.blocks.values()) or self.rises), (
             "walked in Magnet Rise with blocks about or off the ground"
         )

@@ -319,3 +319,24 @@ def test_a_step_that_cannot_be_measured_is_not_counted():
     with pytest.raises(RoutineStopped, match="cannot be measured"):
         routines["walk_to"].run(hands, x=1, y=0, first="x")
     assert (place.x, place.y) == (0, 0)
+
+
+@pytest.mark.parametrize("tint", [(150, 190, 235), (200, 120, 60)])
+def test_the_carrying_character_is_found_whatever_colour_the_preview_gives_it(tint):
+    """The item's preview lies over the cell: the body is found by its
+    outline, also beside a tile of the form's own colour."""
+
+    def carrying(picture, x, y):
+        out = picture.copy()
+        cv2.rectangle(out, (x - 180, y - 58), (x - 62, y + 58), (230, 120, 80), -1)
+        cv2.rectangle(out, (x - 60, y - 60), (x + 60, y + 60), tint, -1)
+        cv2.circle(out, (x, y), 41, (245, 235, 240), -1)
+        return out
+
+    a = carrying(frame(ground()), 960, 540)
+    b = carrying(frame(ground(), 500 + 60), 960 + 63, 540)
+    at = position.character(b, "carrying")
+    assert at is not None and max(abs(at[0] - 1023), abs(at[1] - 540)) <= 4
+    east, north, _ = position.moved(a, b, "carrying")
+    assert abs(east - 1.0) < 0.06 and abs(north) < 0.06
+    assert position.character(frame(ground()), "carrying") is None

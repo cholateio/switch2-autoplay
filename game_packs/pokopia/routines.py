@@ -1942,7 +1942,7 @@ def _swaps(hands, log, spots, item: str, expect, events) -> None:
                 last = spots[number - 1]
                 way = (spot[0] - last[0], spot[1] - last[1])
                 direction = next(d for d, by in DIRECTIONS.items() if by == way)
-                _step(hands, direction, "magnet", step)
+                _step(hands, direction, "carrying", step)
                 log.write("step")
             marks = _swap(hands, log, spot, item, marks, events)
             if _in_hand(hands, hands.frame()) is None:
@@ -1963,7 +1963,7 @@ def _swaps(hands, log, spots, item: str, expect, events) -> None:
     except RoutineStopped:
         _leave_form(hands, log)
         raise
-    _change_back(hands, here, step, "magnet")
+    _change_back(hands, here, step, "carrying")
     _place.facing = None
 
 
