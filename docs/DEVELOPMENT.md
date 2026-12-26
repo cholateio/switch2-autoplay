@@ -495,7 +495,7 @@ Layers in Magnet Rise were read off side pictures by eye. A float beside nothing
 - The prompt row over bright ground: `擺放數量：1` scored 0.65 to 0.97 on its last columns for a 1 seen by eye (the bar is 0.85), so `_in_hand` said "many" twice; over pale sand under the top-down view the eat prompt scored 0.53 and the "in hand" prompt 0.56 with the salad in hand. Every miss stopped a routine before a press; none pressed wrongly.
 - `_pp`: the gauge is drawn yellow while 樹葉 is the selected move (read 0.0) and blue with 電磁飄浮. In Magnet Rise with sea or sky behind it, it read 0.91 to 1.08 while the gauge on the picture was nearly or fully empty. A full gauge lasted 8 to 10 minutes of Magnet Rise (full 13:58, empty 14:08; full 14:10, a sliver 14:18). Five 原味沙拉 eaten.
 
-**What `build` and `teardown` cannot do with this yet.** `build_order` refuses a cell with nothing under it and anything above layer 3; nothing places in Magnet Rise; walking has no check that works under a roof; which layer a Magnet Rise float lands on is known for three heights only; `teardown` aims with `AIM`, which misses floats.
+**What `build` and `teardown` cannot do with this yet.** Floats on layers 2 and 3 are built and taken down since the same day ("`build` with floating blocks" below). Still missing: anything above layer 3 (nothing places in Magnet Rise), a block on a floating block, walking under a roof (no check works there), and which layer a Magnet Rise float lands on is known for three heights only.
 
 **Layers 4 and 5 on a pillar, and a scan up it** (16:28 to 16:35, local script `fixtures/pokopia/f/h1.py`). A pillar T, G, T placed as a human, then in Magnet Rise G on layer 4 (3 rises of 300 ms from the ground) and T on layer 5 (5 rises), both counted in the bag. Scans from the ground up in 100 ms rises, each breaking the lowest block left, met the five blocks at rises 0, 3, 6, 9 and 13; a sixth scan found nothing in 24 rises. Bag page 4 as before, `check_position` (+0.00, +0.01). From above the new block shows clearly (the top of the pillar changes kind), but with a block in hand `position.character` does not find the Magnet Rise form (None on all four pictures), so `position.landed` cannot be used as it is: the pictures to compare have to be taken empty-handed.
 
@@ -521,6 +521,36 @@ Console, fixed inputs, no model calls (local scripts `fixtures/pokopia/f/g1.py` 
 **Not tried.** Replacing a standing block or the ground cell in front; replace mode with a quantity of 4 or 9; breaking ground as a human; a hole more than one deep; grass ground; whether the mode stays on through a change of item or form.
 
 **What the pack does not have for this.** Nothing presses `RS` or reads the mode entry, nothing records what a ground cell was before, and how a blueprint names a ground cell is not decided (spec section 7).
+
+## `build` with floating blocks (2026-12-26, daylight)
+
+`build` places a cell of layer 2 or 3 that has nothing under it down to the ground, and `teardown` takes it down. Console, the two routines run by `fixtures/pokopia/rt.py`, no model calls. Blueprint `floats` (local, 3 wide, 1 deep): a pillar T, G, T on (3, 2), a T floating on layer 2 west of it and one on layer 3 east of it.
+
+**The rules** (`build.py`). A column is solid from the ground up, or holds one floating block. A floating block needs a block of its own layer beside it (not at a corner), directly or through other floating cells; within a layer the cells that stand on something go first, then the floats outward from them. Refused before any input: a float that nothing of its layer holds, a block on a floating block, a float over a lower block of its column. A column that holds any block is not walked through. Only 時尚石頭地磚 floats: `SEEN_ON` has no other block seen against the ground.
+
+**Build, 360 s, 5 of 5 counted and seen.** A float is aimed by pitch alone (1200 for layer 2, 1350 for layer 3, as in the guide's table); the top-down picture confirms its cell and not its layer.
+
+| Cell | Stand, facing | Seen (east, north) of the stand |
+| --- | --- | --- |
+| (3, 2, 1) T on the ground | (3, 1) n | (0.00, 1.13) |
+| (3, 2, 2) G on T | (3, 1) n | (0.09, 1.18) |
+| (2, 2, 2) T floating | (2, 1) n | (−0.06, 1.24) |
+| (3, 2, 3) T on G | (3, 1) n | (0.04, 1.17) |
+| (4, 2, 3) T floating | (4, 1) n | (0.00, 1.23) |
+
+The four side views show both floats on their layers.
+
+**Teardown, 325 s, 3 columns, the bag counts as before the build;** origin check (+0.07, +0.03).
+
+| Column | From | What it took |
+| --- | --- | --- |
+| (2, 2): the layer-2 float | (1, 2) facing e | The step at it read 0.09 cell (blocked, as at a block); the two pushes 0.08 and 0.00. A scan from the ground up in 100 ms rises met it at rise 2; the scan after the break found nothing in 12 rises; the step into the cell then read 0.93 |
+| (3, 2): the pillar | (2, 2) facing e | The set aims, layers 3, 2, 1, with the layer-3 float beyond it |
+| (4, 2): the layer-3 float | (3, 2) facing e | No step at it. Faced by two quarter turns: north (slid 0.37), a step south and back, east (slid 0.28 toward the float), a step west and back. The scan met it at rise 6, with the camera not turned (the morning's scans all faced north with the camera turned); the next scan found nothing; the step into the cell read 0.98 |
+
+**Not tried on the console.** A float beyond or beside another float in `build` (the morning's chains were placed by hand-written steps); a float that fails to appear or appears on another cell; a restart in the middle of a scan; a scan that runs out of PP. These are covered by the model of the site in `tests/pack/test_pokopia_works.py` only. A float that appears on another cell stops the build and is logged on the layer it was aimed at: if it hangs lower than that, `teardown` stops at its column.
+
+**Layers 4 and 5, measured for the next step** (16:28 to 16:35, local script `fixtures/pokopia/f/h1.py`; nothing in `build` uses it yet). A pillar T, G, T placed as a human, then in Magnet Rise G on layer 4 (3 rises of 300 ms from the ground) and T on layer 5 (5 rises), both counted in the bag. Scans from the ground up in 100 ms rises, each breaking the lowest block left, met the five blocks at rises 0, 3, 6, 9 and 13; a sixth scan found nothing in 24 rises. Bag page 4 as before, `check_position` (+0.00, +0.01). From above the new block shows clearly (the top of the pillar changes kind), but with a block in hand `position.character` does not find the Magnet Rise form (None on all four pictures), so `position.landed` cannot be used as it is: the pictures to compare have to be taken empty-handed.
 
 ## Easy to forget
 
